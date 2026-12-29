@@ -1,0 +1,24 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio 15
+VisualStudioVersion = 15.0.27130.2036
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{c4a46d69-4299-40ad-9432-d3672965edb0}") = "Outliner_assem", "Outliner_assem\Outliner_assem.csproj", "{296c97e9-7816-4f83-aa93-751194753e16}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{296c97e9-7816-4f83-aa93-751194753e16}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{296c97e9-7816-4f83-aa93-751194753e16}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{296c97e9-7816-4f83-aa93-751194753e16}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{296c97e9-7816-4f83-aa93-751194753e16}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {57ad9bd0-4000-4767-89bf-7654897bf47a}
+	EndGlobalSection
+EndGlobal
