@@ -124,8 +124,10 @@ A newly created mod. <!-- FIX: Insert a short description here. -->
 		<!-- <Mesh name="some-mesh-name" path="some_mesh_file.obj" /> -->
 		<!-- <Texture name="some-texture-name" path="some_texture_file.png" /> -->
 
-        <!--<Texture name="icon" path="icon.png" />-->
-        <!--<Texture name="thumbnail" path="thumbnail.png" />-->
+        <Texture name="lines-icon" path="icons/lines.png" />
+        <Texture name="eye-icon" path="icons/eye.png" />
+		<Texture name="eye2-icon" path="icons/eye2.png" />
+		<Texture name="arrowD-icon" path="icons/arrowD.png" />
 	</Resources>
 
 

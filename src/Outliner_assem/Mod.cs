@@ -1,6 +1,8 @@
 using Besiege.UI;
 using Besiege.UI.Serialization;
 using Modding;
+using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace OutlinerSpace
 {
@@ -10,9 +12,13 @@ namespace OutlinerSpace
 
         public override void OnLoad()
         {
-            ModConsole.Log("Outliner : Loaded.");
+            ModConsole.Log("Outliner : loaded");
 
-            // UIFactory 3 にローカル Mod を登録（エディタのプルダウンに出すため）
+            GameObject controllerObj = new GameObject("OutlinerController");
+            controllerObj.AddComponent<OutlinerController>();
+            UnityEngine.Object.DontDestroyOnLoad(controllerObj);
+
+            // 既存の登録コードが別記法で通っている場合はそのまま維持して構いません
             Make.RegisterSerialisationProvider(MOD_NAME, new SerializationProvider
             {
                 CreateText = c => Modding.ModIO.CreateText(c),
@@ -21,6 +27,33 @@ namespace OutlinerSpace
                 AllResourcesLoaded = () => ModResource.AllResourcesLoaded,
                 OnAllResourcesLoaded = e => ModResource.OnAllResourcesLoaded += e
             });
+
+            Make.OnReady(MOD_NAME, delegate
+            {
+                OutlinerUIController.RegisterSprites();
+                Events.OnActiveSceneChanged += OnSceneChanged;
+                OnSceneChanged(default(Scene), SceneManager.GetActiveScene());
+            });
+        }
+
+        public static bool SceneNotPlayable()
+        {
+            return AdvancedBlockEditor.Instance == null;
+        }
+
+        public static bool CanUseMod()
+        {
+            if (SceneNotPlayable()) return false;
+
+            Machine machine = Machine.Active();
+            if (machine == null || machine.BuildingMachine == null) return false;
+
+            return true;
+        }
+
+        private void OnSceneChanged(Scene previousScene, Scene newScene)
+        {
+            OutlinerUIController.HandleSceneChanged(newScene);
         }
     }
 }
