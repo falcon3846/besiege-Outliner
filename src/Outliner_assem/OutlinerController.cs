@@ -8,7 +8,19 @@ namespace OutlinerSpace
         {
             if (Mod.SceneNotPlayable()) return;
 
-            OutlinerUIController.SetProjectVisible(!StatMaster.levelSimulating);
+            bool isEditing = !StatMaster.levelSimulating;
+            OutlinerUIController.SetProjectVisible(isEditing);
+
+            if (!isEditing || !OutlinerUIController.IsMainPanelOpen) return;
+
+            if (OutlinerTabController.CurrentTab == OutlinerTab.Hierarchy)
+            {
+                OutlinerListController.Tick();
+            }
+            else if (OutlinerTabController.CurrentTab == OutlinerTab.Group)
+            {
+                OutlinerGroupListController.Tick();
+            }
         }
     }
 }

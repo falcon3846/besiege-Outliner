@@ -70,9 +70,16 @@
     </Reference>
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="Blocks\BlockSelectionHelper.cs" />
+    <Compile Include="Data\OutlinerData.cs" />
+    <Compile Include="Data\OutlinerState.cs" />
     <Compile Include="Mod.cs" />
     <Compile Include="OutlinerController.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="UI\OutlinerElementTemplates.cs" />
+    <Compile Include="UI\OutlinerGroupListController.cs" />
+    <Compile Include="UI\OutlinerListController.cs" />
+    <Compile Include="UI\OutlinerTabController.cs" />
     <Compile Include="UI\OutlinerUIController.cs" />
   </ItemGroup>
   <ItemGroup />
