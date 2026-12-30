@@ -6,7 +6,7 @@ using UnityEngine.UI;
 
 namespace OutlinerSpace
 {
-    public static class OutlinerListController
+    public static class ListController
     {
         private const string HIERARCHY_SCROLL_PATH = "MainPanel/HierarchyTab/ScrollView";
         private const string VIEWPORT_REL_PATH = "Viewport";
@@ -63,7 +63,7 @@ namespace OutlinerSpace
             contentRect.pivot = new Vector2(contentRect.pivot.x, 1f);
 
             // UIFactory ï€ë∂éûÇ…ç¨ì¸ÇµÇΩçsÇ‚å«óßçsÇë|èúÇ∑ÇÈ
-            OutlinerElementTemplates.DestroyAllChildren(contentRect);
+            ElementTemplates.DestroyAllChildren(contentRect);
 
             forceRebuild = true;
             RefreshIfNeeded();
@@ -86,7 +86,7 @@ namespace OutlinerSpace
 
         public static void Tick()
         {
-            if (contentRect == null || !OutlinerElementTemplates.HasBlockTemplate) return;
+            if (contentRect == null || !ElementTemplates.HasBlockTemplate) return;
             if (!Mod.CanUseMod()) return;
 
             RefreshIfNeeded();
@@ -95,7 +95,7 @@ namespace OutlinerSpace
 
         private static void RefreshIfNeeded()
         {
-            if (contentRect == null || !OutlinerElementTemplates.HasBlockTemplate) return;
+            if (contentRect == null || !ElementTemplates.HasBlockTemplate) return;
 
             Machine machine = Machine.Active();
             if (machine == null || machine.BuildingBlocks == null) return;
@@ -118,9 +118,9 @@ namespace OutlinerSpace
             DestroyActiveRows();
 
             List<List<BlockBehaviour>> entries = BlockSelectionHelper.BuildLogicalEntries(allBlocks);
-            OutlinerRowMetrics metrics = OutlinerElementTemplates.BlockMetrics;
-            float rowStep = metrics.Height + OutlinerElementTemplates.RowSpacing;
-            float cursorY = OutlinerElementTemplates.TopPadding;
+            RowMetrics metrics = ElementTemplates.BlockMetrics;
+            float rowStep = metrics.Height + ElementTemplates.RowSpacing;
+            float cursorY = ElementTemplates.TopPadding;
 
             for (int i = 0; i < entries.Count; i++)
             {
@@ -131,13 +131,13 @@ namespace OutlinerSpace
                 int rowIndex = activeRowEntries.Count;
                 string displayName = FormatBlockLabel(rowIndex + 1, rep, group.Count);
 
-                GameObject rowObj = OutlinerElementTemplates.InstantiateBlockRow(
+                GameObject rowObj = ElementTemplates.InstantiateBlockRow(
                     contentRect,
                     "HierarchyRow_" + (rowIndex + 1)
                 );
                 if (rowObj == null) continue;
 
-                OutlinerElementTemplates.ApplyRowRect(
+                ElementTemplates.ApplyRowRect(
                     rowObj.GetComponent<RectTransform>(),
                     metrics,
                     cursorY,
@@ -145,7 +145,7 @@ namespace OutlinerSpace
                 );
                 cursorY += rowStep;
 
-                Text labelText = OutlinerElementTemplates.FindRowText(rowObj.transform);
+                Text labelText = ElementTemplates.FindRowText(rowObj.transform);
                 if (labelText != null)
                 {
                     labelText.text = displayName;
@@ -174,7 +174,7 @@ namespace OutlinerSpace
                 activeRowEntries.Add(group);
             }
 
-            float minHeight = OutlinerElementTemplates.GetMinContentHeight(viewportRect, scrollViewRect);
+            float minHeight = ElementTemplates.GetMinContentHeight(viewportRect, scrollViewRect);
             float neededHeight = cursorY + BOTTOM_PADDING;
             float finalHeight = (neededHeight > minHeight) ? neededHeight : minHeight;
             contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, finalHeight);

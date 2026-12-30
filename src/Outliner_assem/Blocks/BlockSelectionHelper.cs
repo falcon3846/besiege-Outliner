@@ -27,17 +27,109 @@ namespace OutlinerSpace
         // ゲーム内の選択アウトライン色（赤オレンジ系）に合わせたハイライト色
         public static readonly Color SelectedRowColor = new Color(0.96f, 0.28f, 0.03f, 0.80f);
 
+        private const string TRANSLATE_TOOL_HUD_PATH = "HUD/TopBar/Mover/Align (Middle)/Buttons/Translate Tool";
+        private static TranslateButton cachedTranslateButton = null;
+
         private static readonly List<BlockBehaviour> lastObservedSelection = new List<BlockBehaviour>();
         private static readonly List<BlockBehaviour> shiftBaseSelection = new List<BlockBehaviour>();
+        private static readonly List<string> selectedGroupIds = new List<string>();
+        private static readonly List<string> shiftBaseGroupIds = new List<string>();
+
         private static bool hasShiftBase = false;
+        private static int selectionVersion = 0;
 
         private static OutlinerAnchorKind anchorKind = OutlinerAnchorKind.None;
         private static string anchorGroupId = "";
         private static Guid anchorBlockGuid = Guid.Empty;
         private static BlockBehaviour anchorRawBlock = null;
+        private static string lastSelectedUserGroupId = "";
 
-        private const string TRANSLATE_TOOL_HUD_PATH = "HUD/TopBar/Mover/Align (Middle)/Buttons/Translate Tool";
-        private static TranslateButton cachedTranslateButton = null;
+        public static int SelectionVersion
+        {
+            get { return selectionVersion; }
+        }
+
+        /// <summary>
+        /// 最後に選択（または新規作成）したユーザーグループの ID（削除済みなら ""）
+        /// </summary>
+        public static string LastSelectedUserGroupId
+        {
+            get
+            {
+                if (string.IsNullOrEmpty(lastSelectedUserGroupId)) return "";
+                if (OutlinerState.FindUserGroupById(lastSelectedUserGroupId) == null)
+                {
+                    lastSelectedUserGroupId = "";
+                }
+                return lastSelectedUserGroupId;
+            }
+        }
+
+        public static bool IsGroupSelected(string groupId)
+        {
+            if (string.IsNullOrEmpty(groupId)) return false;
+            return selectedGroupIds.Contains(groupId);
+        }
+
+        /// <summary>
+        /// 現在選択中のユーザーグループ ID 一覧（仮想グループおよび存在しないグループは除外）
+        /// </summary>
+        public static List<string> GetSelectedUserGroupIds()
+        {
+            List<string> result = new List<string>();
+            for (int i = 0; i < selectedGroupIds.Count; i++)
+            {
+                string id = selectedGroupIds[i];
+                if (OutlinerState.FindUserGroupById(id) != null && !result.Contains(id))
+                {
+                    result.Add(id);
+                }
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// 新規グループ作成直後に、3D 選択を維持したままそのグループを選択・リネーム対象にする
+        /// </summary>
+        public static void SelectCreatedGroup(string groupId)
+        {
+            if (OutlinerState.FindUserGroupById(groupId) == null) return;
+
+            ResetShiftBase();
+            selectedGroupIds.Clear();
+            selectedGroupIds.Add(groupId);
+            lastSelectedUserGroupId = groupId;
+            SetGroupHeaderAnchor(groupId);
+        }
+
+        /// <summary>
+        /// グループ削除後に、選択中グループ・アンカー・最後に選択したグループを整合させる
+        /// </summary>
+        public static void OnGroupsDeleted(List<string> deletedIds)
+        {
+            if (deletedIds == null || deletedIds.Count == 0) return;
+
+            for (int i = 0; i < deletedIds.Count; i++)
+            {
+                string id = deletedIds[i];
+                selectedGroupIds.Remove(id);
+                shiftBaseGroupIds.Remove(id);
+
+                if (anchorGroupId == id)
+                {
+                    ClearAnchor();
+                }
+                if (lastSelectedUserGroupId == id)
+                {
+                    lastSelectedUserGroupId = "";
+                }
+            }
+
+            if (string.IsNullOrEmpty(lastSelectedUserGroupId))
+            {
+                lastSelectedUserGroupId = FindLastSelectedUserGroupInList();
+            }
+        }
 
         /// <summary>
         /// BuildingBlocks の設置順を保ったまま、
@@ -157,6 +249,47 @@ namespace OutlinerSpace
         }
 
         /// <summary>
+        /// 現在選択中のブロックに対応する論理エントリの代表 Guid 一覧（設置順・重複なし）を返す
+        /// </summary>
+        public static List<Guid> GetSelectedLogicalRepGuids()
+        {
+            List<Guid> result = new List<Guid>();
+            HashSet<BlockBehaviour> selectedSet = BuildSelectedSet();
+            if (selectedSet.Count == 0) return result;
+
+            Machine machine = Machine.Active();
+            if (machine == null || machine.BuildingBlocks == null) return result;
+
+            List<List<BlockBehaviour>> entries = BuildLogicalEntries(machine.BuildingBlocks);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                List<BlockBehaviour> entry = entries[i];
+                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
+
+                bool hit = false;
+                for (int j = 0; j < entry.Count; j++)
+                {
+                    if (entry[j] != null && selectedSet.Contains(entry[j]))
+                    {
+                        hit = true;
+                        break;
+                    }
+                }
+
+                if (hit)
+                {
+                    Guid repGuid = entry[0].Guid;
+                    if (repGuid != Guid.Empty && !result.Contains(repGuid))
+                    {
+                        result.Add(repGuid);
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
         /// 3D ビュー側（UI 外）で起きた選択変化を検知してアンカーを更新する
         /// </summary>
         public static void SyncExternalSelection()
@@ -167,8 +300,10 @@ namespace OutlinerSpace
                 if (lastObservedSelection.Count > 0)
                 {
                     lastObservedSelection.Clear();
+                    selectedGroupIds.Clear();
                     ResetShiftBase();
                     ClearAnchor();
+                    selectionVersion++;
                 }
                 return;
             }
@@ -200,7 +335,9 @@ namespace OutlinerSpace
             }
 
             CopyListInto(current, lastObservedSelection);
+            selectedGroupIds.Clear();
             ResetShiftBase();
+            selectionVersion++;
 
             if (current.Count == 0)
             {
@@ -237,7 +374,6 @@ namespace OutlinerSpace
             }
 
             // ブロックを選択するときだけ、移動／回転／スケール以外のモードから移動モードへ切り替える
-            // （選択解除のときはツールを変えない）
             if (entities.Count > 0)
             {
                 EnsureTransformToolActive();
@@ -254,6 +390,7 @@ namespace OutlinerSpace
 
             // UI 由来の選択変更を即座に記録し、直後の SyncExternalSelection での誤検知を防ぐ
             CaptureCurrentSelectionInto(lastObservedSelection);
+            selectionVersion++;
 
             return (sc.MachineSelection != null) ? sc.MachineSelection.Count : 0;
         }
@@ -284,13 +421,12 @@ namespace OutlinerSpace
 
         private static TranslateButton GetTranslateButton()
         {
-            // シーン遷移で破棄された場合は Unity の == null 判定で自動再取得される
             if (cachedTranslateButton != null)
             {
                 return cachedTranslateButton;
             }
 
-            Transform t = OutlinerUIController.FindHudObject(TRANSLATE_TOOL_HUD_PATH);
+            Transform t = UIController.FindHudObject(TRANSLATE_TOOL_HUD_PATH);
             if (t != null)
             {
                 cachedTranslateButton = t.GetComponent<TranslateButton>();
@@ -311,6 +447,8 @@ namespace OutlinerSpace
 
             List<BlockBehaviour> clickedGroup = rowEntries[clickedIndex];
             if (clickedGroup == null || clickedGroup.Count == 0 || clickedGroup[0] == null) return;
+
+            selectedGroupIds.Clear();
 
             if (IsShiftHeld())
             {
@@ -407,6 +545,7 @@ namespace OutlinerSpace
                 {
                     EnsureShiftBaseCaptured();
                     List<BlockBehaviour> nextSelection = CopyNonNullList(shiftBaseSelection);
+                    CopyStringListInto(shiftBaseGroupIds, selectedGroupIds);
 
                     int start = (anchorIndex < clickedIndex) ? anchorIndex : clickedIndex;
                     int end = (anchorIndex > clickedIndex) ? anchorIndex : clickedIndex;
@@ -423,8 +562,14 @@ namespace OutlinerSpace
                         }
                         else if (bothGroupHeaders || i == anchorIndex || i == clickedIndex)
                         {
+                            AddSelectedGroupId(r.GroupId);
                             AddUniqueGroupEntries(r.MemberEntries, nextSelection);
                         }
+                    }
+
+                    if (clicked.IsGroupHeader)
+                    {
+                        RememberUserGroupSelection(clicked.GroupId);
                     }
 
                     SelectBlocks(nextSelection);
@@ -439,6 +584,7 @@ namespace OutlinerSpace
 
                 if (!clicked.IsGroupHeader)
                 {
+                    selectedGroupIds.Clear();
                     BlockBehaviour rep = clicked.Blocks[0];
                     bool alreadySelected = nextSelection.Contains(rep);
 
@@ -475,8 +621,8 @@ namespace OutlinerSpace
                     List<BlockBehaviour> groupBlocks = new List<BlockBehaviour>();
                     List<BlockBehaviour> repBlocks = new List<BlockBehaviour>();
                     CollectGroupBlocks(clicked.MemberEntries, groupBlocks, repBlocks);
-                    if (groupBlocks.Count == 0) return;
 
+                    bool isGroupMarked = selectedGroupIds.Contains(clicked.GroupId);
                     bool allRepsSelected = (repBlocks.Count > 0);
                     for (int i = 0; i < repBlocks.Count; i++)
                     {
@@ -487,29 +633,54 @@ namespace OutlinerSpace
                         }
                     }
 
-                    for (int i = 0; i < groupBlocks.Count; i++)
+                    bool shouldDeselect = (groupBlocks.Count == 0)
+                        ? isGroupMarked
+                        : (isGroupMarked || allRepsSelected);
+
+                    if (shouldDeselect)
                     {
-                        BlockBehaviour bb = groupBlocks[i];
-                        if (allRepsSelected)
+                        selectedGroupIds.Remove(clicked.GroupId);
+
+                        for (int i = 0; i < groupBlocks.Count; i++)
                         {
-                            nextSelection.Remove(bb);
+                            nextSelection.Remove(groupBlocks[i]);
                         }
-                        else if (!nextSelection.Contains(bb))
+
+                        if (groupBlocks.Count > 0)
                         {
-                            nextSelection.Add(bb);
+                            SelectBlocks(nextSelection);
+                        }
+
+                        if (anchorKind == OutlinerAnchorKind.GroupHeader &&
+                            anchorGroupId == clicked.GroupId)
+                        {
+                            ClearAnchor();
+                        }
+
+                        if (lastSelectedUserGroupId == clicked.GroupId)
+                        {
+                            lastSelectedUserGroupId = FindLastSelectedUserGroupInList();
                         }
                     }
-
-                    SelectBlocks(nextSelection);
-
-                    if (!allRepsSelected)
+                    else
                     {
+                        AddSelectedGroupId(clicked.GroupId);
+                        RememberUserGroupSelection(clicked.GroupId);
+
+                        for (int i = 0; i < groupBlocks.Count; i++)
+                        {
+                            if (!nextSelection.Contains(groupBlocks[i]))
+                            {
+                                nextSelection.Add(groupBlocks[i]);
+                            }
+                        }
+
+                        if (groupBlocks.Count > 0)
+                        {
+                            SelectBlocks(nextSelection);
+                        }
+
                         SetGroupHeaderAnchor(clicked.GroupId);
-                    }
-                    else if (anchorKind == OutlinerAnchorKind.GroupHeader &&
-                             anchorGroupId == clicked.GroupId)
-                    {
-                        ClearAnchor();
                     }
                 }
                 return;
@@ -520,6 +691,8 @@ namespace OutlinerSpace
             List<BlockBehaviour> current = CopyCurrentSelection();
             if (!clicked.IsGroupHeader)
             {
+                selectedGroupIds.Clear();
+
                 if (IsExactSelection(current, clicked.Blocks))
                 {
                     ClearAnchor();
@@ -536,16 +709,70 @@ namespace OutlinerSpace
                 List<BlockBehaviour> unusedReps = new List<BlockBehaviour>();
                 CollectGroupBlocks(clicked.MemberEntries, groupBlocks, unusedReps);
 
-                if (groupBlocks.Count == 0 || IsExactSelection(current, groupBlocks))
+                bool isOnlyThisGroupSelected =
+                    (selectedGroupIds.Count == 1 && selectedGroupIds[0] == clicked.GroupId);
+
+                if (groupBlocks.Count == 0)
                 {
+                    // 空グループのトグル選択
+                    if (isOnlyThisGroupSelected && current.Count == 0)
+                    {
+                        selectedGroupIds.Clear();
+                        ClearAnchor();
+                        return;
+                    }
+
+                    selectedGroupIds.Clear();
+                    AddSelectedGroupId(clicked.GroupId);
+                    RememberUserGroupSelection(clicked.GroupId);
+                    SetGroupHeaderAnchor(clicked.GroupId);
+                    SelectBlocks(null);
+                    return;
+                }
+
+                if ((isOnlyThisGroupSelected || selectedGroupIds.Count == 0) &&
+                    IsExactSelection(current, groupBlocks))
+                {
+                    selectedGroupIds.Clear();
                     ClearAnchor();
                     SelectBlocks(null);
                     return;
                 }
 
+                selectedGroupIds.Clear();
+                AddSelectedGroupId(clicked.GroupId);
+                RememberUserGroupSelection(clicked.GroupId);
                 SetGroupHeaderAnchor(clicked.GroupId);
                 SelectBlocks(groupBlocks);
             }
+        }
+
+        private static void AddSelectedGroupId(string groupId)
+        {
+            if (string.IsNullOrEmpty(groupId)) return;
+
+            selectedGroupIds.Remove(groupId);
+            selectedGroupIds.Add(groupId);
+        }
+
+        private static void RememberUserGroupSelection(string groupId)
+        {
+            if (OutlinerState.FindUserGroupById(groupId) != null)
+            {
+                lastSelectedUserGroupId = groupId;
+            }
+        }
+
+        private static string FindLastSelectedUserGroupInList()
+        {
+            for (int i = selectedGroupIds.Count - 1; i >= 0; i--)
+            {
+                if (OutlinerState.FindUserGroupById(selectedGroupIds[i]) != null)
+                {
+                    return selectedGroupIds[i];
+                }
+            }
+            return "";
         }
 
         private static bool IsExactSelection(List<BlockBehaviour> current, List<BlockBehaviour> targetBlocks)
@@ -680,6 +907,7 @@ namespace OutlinerSpace
             if (hasShiftBase) return;
 
             CaptureCurrentSelectionInto(shiftBaseSelection);
+            CopyStringListInto(selectedGroupIds, shiftBaseGroupIds);
             hasShiftBase = true;
         }
 
@@ -687,6 +915,7 @@ namespace OutlinerSpace
         {
             hasShiftBase = false;
             shiftBaseSelection.Clear();
+            shiftBaseGroupIds.Clear();
         }
 
         private static void SetBlockAnchor(OutlinerAnchorKind kind, string groupId, BlockBehaviour rep)
@@ -775,6 +1004,21 @@ namespace OutlinerSpace
                 if (bb != null)
                 {
                     destination.Add(bb);
+                }
+            }
+        }
+
+        private static void CopyStringListInto(List<string> source, List<string> destination)
+        {
+            destination.Clear();
+            if (source == null) return;
+
+            for (int i = 0; i < source.Count; i++)
+            {
+                string s = source[i];
+                if (!string.IsNullOrEmpty(s))
+                {
+                    destination.Add(s);
                 }
             }
         }

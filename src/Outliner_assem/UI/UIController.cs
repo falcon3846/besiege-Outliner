@@ -1,6 +1,7 @@
 using Besiege.UI;
 using Besiege.UI.Serialization;
 using Modding;
+using SRDebugger.UI.Other;
 using System;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -8,7 +9,7 @@ using UnityEngine.UI;
 
 namespace OutlinerSpace
 {
-    public static class OutlinerUIController
+    public static class UIController
     {
         // UIFactory 3 で保存するプロジェクト名と一致させる
         public const string PROJECT_NAME = "OutlinerUI";
@@ -63,11 +64,13 @@ namespace OutlinerSpace
 
         public static void ClearUI()
         {
-            OutlinerWarningOffsetController.Clear();
-            OutlinerTabController.ClearUI();
-            OutlinerListController.ClearUI();
-            OutlinerGroupListController.ClearUI();
-            OutlinerElementTemplates.Clear();
+            WarningOffsetController.Clear();
+            RenameWindowController.ClearUI();
+            GroupActionController.ClearUI();
+            TabController.ClearUI();
+            ListController.ClearUI();
+            GroupListController.ClearUI();
+            ElementTemplates.Clear();
             boundToggleProjectObject = null;
             mainPanelObject = null;
             headerIconRect = null;
@@ -85,8 +88,9 @@ namespace OutlinerSpace
             if (currentProjectObject != null && currentProjectObject.scene == newScene)
             {
                 SetProjectVisible(!StatMaster.levelSimulating);
-                OutlinerListController.RequestRebuild();
-                OutlinerGroupListController.RequestRebuild();
+                ListController.RequestRebuild();
+                GroupListController.RequestRebuild();
+                GroupActionController.ForceRefreshButtonLabel();
                 return;
             }
 
@@ -175,6 +179,11 @@ namespace OutlinerSpace
         {
             isMainPanelOpen = open;
 
+            if (!open)
+            {
+                RenameWindowController.Close();
+            }
+
             if (mainPanelObject != null && mainPanelObject.activeSelf != open)
             {
                 mainPanelObject.SetActive(open);
@@ -188,19 +197,22 @@ namespace OutlinerSpace
 
             if (open)
             {
-                OutlinerListController.RequestRebuild();
-                OutlinerGroupListController.RequestRebuild();
+                ListController.RequestRebuild();
+                GroupListController.RequestRebuild();
+                GroupActionController.ForceRefreshButtonLabel();
             }
         }
 
         private static void BindSubControllers(Transform projectRoot)
         {
-            OutlinerElementTemplates.Bind(projectRoot);
+            ElementTemplates.Bind(projectRoot);
             BindMainPanelToggle(projectRoot);
-            OutlinerWarningOffsetController.BindUI(projectRoot);
-            OutlinerTabController.BindUI(projectRoot);
-            OutlinerListController.BindUI(projectRoot);
-            OutlinerGroupListController.BindUI(projectRoot);
+            WarningOffsetController.BindUI(projectRoot);
+            RenameWindowController.BindUI(projectRoot);
+            GroupActionController.BindUI(projectRoot);
+            TabController.BindUI(projectRoot);
+            ListController.BindUI(projectRoot);
+            GroupListController.BindUI(projectRoot);
         }
 
         private static void BindMainPanelToggle(Transform projectRoot)

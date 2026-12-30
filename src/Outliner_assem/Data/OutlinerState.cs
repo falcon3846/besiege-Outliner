@@ -49,6 +49,135 @@ namespace OutlinerSpace
             dataVersion++;
         }
 
+        public static OutlinerGroupData FindUserGroupById(string groupId)
+        {
+            if (string.IsNullOrEmpty(groupId) || groupId == UNGROUPED_GROUP_ID)
+            {
+                return null;
+            }
+
+            List<OutlinerGroupData> groups = CurrentData.Groups;
+            for (int i = 0; i < groups.Count; i++)
+            {
+                OutlinerGroupData g = groups[i];
+                if (g != null && !g.IsVirtual && g.Id == groupId)
+                {
+                    return g;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// 新しいユーザーグループを作成する（memberGuids が空なら空グループを作成）
+        /// </summary>
+        public static OutlinerGroupData CreateGroup(List<Guid> memberGuids)
+        {
+            OutlinerGroupData group = new OutlinerGroupData();
+            group.Id = "group_" + Guid.NewGuid().ToString("N");
+            group.Name = GenerateNextGroupName();
+            group.IsExpanded = true;
+            group.IsVirtual = false;
+
+            if (memberGuids != null)
+            {
+                for (int i = 0; i < memberGuids.Count; i++)
+                {
+                    Guid g = memberGuids[i];
+                    if (g != Guid.Empty && !group.BlockGuids.Contains(g))
+                    {
+                        group.BlockGuids.Add(g);
+                    }
+                }
+            }
+
+            CurrentData.Groups.Add(group);
+            MarkDirty();
+            return group;
+        }
+
+        /// <summary>
+        /// 指定されたユーザーグループを削除する（仮想グループは無視、ブロック自体は消さない）
+        /// </summary>
+        public static bool DeleteGroup(string groupId)
+        {
+            if (string.IsNullOrEmpty(groupId) || groupId == UNGROUPED_GROUP_ID)
+            {
+                return false;
+            }
+
+            List<OutlinerGroupData> groups = CurrentData.Groups;
+            for (int i = 0; i < groups.Count; i++)
+            {
+                OutlinerGroupData g = groups[i];
+                if (g != null && !g.IsVirtual && g.Id == groupId)
+                {
+                    groups.RemoveAt(i);
+                    MarkDirty();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 指定された複数のユーザーグループを一括削除する
+        /// </summary>
+        public static int DeleteGroups(List<string> groupIds)
+        {
+            if (groupIds == null || groupIds.Count == 0) return 0;
+
+            HashSet<string> targetSet = new HashSet<string>();
+            for (int i = 0; i < groupIds.Count; i++)
+            {
+                string id = groupIds[i];
+                if (!string.IsNullOrEmpty(id) && id != UNGROUPED_GROUP_ID)
+                {
+                    targetSet.Add(id);
+                }
+            }
+
+            if (targetSet.Count == 0) return 0;
+
+            List<OutlinerGroupData> groups = CurrentData.Groups;
+            int removed = 0;
+            for (int i = groups.Count - 1; i >= 0; i--)
+            {
+                OutlinerGroupData g = groups[i];
+                if (g != null && !g.IsVirtual && targetSet.Contains(g.Id))
+                {
+                    groups.RemoveAt(i);
+                    removed++;
+                }
+            }
+
+            if (removed > 0)
+            {
+                MarkDirty();
+            }
+            return removed;
+        }
+
+        /// <summary>
+        /// 指定されたユーザーグループの名前を変更する（次回リネーム UI 接続用）
+        /// </summary>
+        public static bool RenameGroup(string groupId, string newName)
+        {
+            OutlinerGroupData group = FindUserGroupById(groupId);
+            if (group == null) return false;
+
+            string cleaned = (newName != null)
+                ? newName.Replace("\r", "").Replace("\n", "").Trim()
+                : "";
+            if (string.IsNullOrEmpty(cleaned)) return false;
+
+            if (group.Name == cleaned) return true;
+
+            group.Name = cleaned;
+            MarkDirty();
+            return true;
+        }
+
         /// <summary>
         /// ユーザー作成グループと、どのグループにも未所属のブロックをまとめた仮想グループを構築する
         /// </summary>
@@ -124,6 +253,31 @@ namespace OutlinerSpace
             }
 
             return result;
+        }
+
+        private static string GenerateNextGroupName()
+        {
+            List<OutlinerGroupData> groups = CurrentData.Groups;
+            int index = 1;
+            while (true)
+            {
+                string candidate = "Group " + index;
+                bool exists = false;
+                for (int i = 0; i < groups.Count; i++)
+                {
+                    OutlinerGroupData g = groups[i];
+                    if (g != null && string.Equals(g.Name, candidate, StringComparison.OrdinalIgnoreCase))
+                    {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (!exists)
+                {
+                    return candidate;
+                }
+                index++;
+            }
         }
 
         private static OutlinerGroupData CreateUngroupedGroup()

@@ -6,7 +6,7 @@ using UnityEngine.UI;
 
 namespace OutlinerSpace
 {
-    public struct OutlinerRowMetrics
+    public struct RowMetrics
     {
         public float Height;
         public float AnchorMinX;
@@ -18,7 +18,7 @@ namespace OutlinerSpace
         public bool HasTopAnchor;
     }
 
-    public static class OutlinerElementTemplates
+    public static class ElementTemplates
     {
         private const string CONTAINER_MAIN_PATH = "MainPanel/ContainerTab";
         private const string CONTAINER_ROOT_PATH = "ContainerTab";
@@ -44,8 +44,8 @@ namespace OutlinerSpace
         private static GameObject blockTemplate;
         private static GameObject fileTemplate;
 
-        private static OutlinerRowMetrics blockMetrics;
-        private static OutlinerRowMetrics fileMetrics;
+        private static RowMetrics blockMetrics;
+        private static RowMetrics fileMetrics;
         private static float rowSpacing = FALLBACK_ROW_SPACING;
         private static float topPadding = FALLBACK_TOP_PADDING;
 
@@ -59,12 +59,12 @@ namespace OutlinerSpace
             get { return fileTemplate != null; }
         }
 
-        public static OutlinerRowMetrics BlockMetrics
+        public static RowMetrics BlockMetrics
         {
             get { return blockMetrics; }
         }
 
-        public static OutlinerRowMetrics FileMetrics
+        public static RowMetrics FileMetrics
         {
             get { return fileMetrics; }
         }
@@ -162,7 +162,7 @@ namespace OutlinerSpace
             return InstantiateTemplate(fileTemplate, parent, rowName);
         }
 
-        public static void ApplyRowRect(RectTransform rt, OutlinerRowMetrics m, float topY, float indentX)
+        public static void ApplyRowRect(RectTransform rt, RowMetrics m, float topY, float indentX)
         {
             if (rt == null) return;
 
@@ -213,7 +213,7 @@ namespace OutlinerSpace
             Transform iconT = buttonTransform.Find("Icon");
             if (iconT == null)
             {
-                iconT = OutlinerUIController.FindChildIgnoreCase(buttonTransform, "Icon");
+                iconT = UIController.FindChildIgnoreCase(buttonTransform, "Icon");
             }
             if (iconT != null)
             {
@@ -274,7 +274,7 @@ namespace OutlinerSpace
             t = projectRoot.Find(CONTAINER_ROOT_PATH);
             if (t != null) return t;
 
-            return OutlinerUIController.FindChildIgnoreCase(projectRoot, CONTAINER_ROOT_PATH);
+            return UIController.FindChildIgnoreCase(projectRoot, CONTAINER_ROOT_PATH);
         }
 
         private static Transform FindTemplate(Transform containerT, string name)
@@ -282,7 +282,7 @@ namespace OutlinerSpace
             Transform direct = containerT.Find(name);
             if (direct != null) return direct;
 
-            return OutlinerUIController.FindChildIgnoreCase(containerT, name);
+            return UIController.FindChildIgnoreCase(containerT, name);
         }
 
         private static Transform FindDirectChildIgnoreCase(Transform parent, string targetName)
@@ -346,9 +346,9 @@ namespace OutlinerSpace
             }
         }
 
-        private static OutlinerRowMetrics ReadMetrics(GameObject tmpl)
+        private static RowMetrics ReadMetrics(GameObject tmpl)
         {
-            OutlinerRowMetrics m = CreateDefaultMetrics();
+            RowMetrics m = CreateDefaultMetrics();
             RectTransform rt = tmpl.GetComponent<RectTransform>();
             if (rt == null) return m;
 
@@ -366,9 +366,9 @@ namespace OutlinerSpace
             return m;
         }
 
-        private static OutlinerRowMetrics CreateDefaultMetrics()
+        private static RowMetrics CreateDefaultMetrics()
         {
-            OutlinerRowMetrics m = new OutlinerRowMetrics();
+            RowMetrics m = new RowMetrics();
             m.Height = FALLBACK_ROW_HEIGHT;
             m.AnchorMinX = 0.5f;
             m.AnchorMaxX = 0.5f;

@@ -30,7 +30,7 @@ namespace OutlinerSpace
 
             Make.OnReady(MOD_NAME, delegate
             {
-                OutlinerUIController.RegisterSprites();
+                UIController.RegisterSprites();
                 Events.OnActiveSceneChanged += OnSceneChanged;
                 OnSceneChanged(default(Scene), SceneManager.GetActiveScene());
             });
@@ -53,7 +53,7 @@ namespace OutlinerSpace
 
         private void OnSceneChanged(Scene previousScene, Scene newScene)
         {
-            OutlinerUIController.HandleSceneChanged(newScene);
+            UIController.HandleSceneChanged(newScene);
         }
     }
 }

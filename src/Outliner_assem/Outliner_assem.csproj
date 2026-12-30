@@ -76,12 +76,14 @@
     <Compile Include="Mod.cs" />
     <Compile Include="OutlinerController.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
-    <Compile Include="UI\OutlinerElementTemplates.cs" />
-    <Compile Include="UI\OutlinerGroupListController.cs" />
-    <Compile Include="UI\OutlinerListController.cs" />
-    <Compile Include="UI\OutlinerTabController.cs" />
-    <Compile Include="UI\OutlinerUIController.cs" />
-    <Compile Include="UI\OutlinerWarningOffsetController.cs" />
+    <Compile Include="UI\ElementTemplates.cs" />
+    <Compile Include="UI\GroupActionController.cs" />
+    <Compile Include="UI\GroupListController.cs" />
+    <Compile Include="UI\ListController.cs" />
+    <Compile Include="UI\RenameWindowController.cs" />
+    <Compile Include="UI\TabController.cs" />
+    <Compile Include="UI\UIController.cs" />
+    <Compile Include="UI\WarningOffsetController.cs" />
   </ItemGroup>
   <ItemGroup />
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

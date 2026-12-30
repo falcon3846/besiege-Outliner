@@ -5,7 +5,7 @@ using UnityEngine.UI;
 
 namespace OutlinerSpace
 {
-    public static class OutlinerGroupListController
+    public static class GroupListController
     {
         private const string GROUP_SCROLL_PATH = "MainPanel/GroupTab/ScrollView";
         private const string VIEWPORT_REL_PATH = "Viewport";
@@ -16,6 +16,7 @@ namespace OutlinerSpace
 
         private class GroupRowView
         {
+            public string GroupId;
             public Image BackgroundImage;
             public Color NormalColor;
             public List<List<BlockBehaviour>> MemberEntries;
@@ -73,7 +74,7 @@ namespace OutlinerSpace
             contentRect.pivot = new Vector2(contentRect.pivot.x, 1f);
 
             // UIFactory 保存時に混入した行や孤立行を掃除する
-            OutlinerElementTemplates.DestroyAllChildren(contentRect);
+            ElementTemplates.DestroyAllChildren(contentRect);
 
             forceRebuild = true;
             RefreshIfNeeded();
@@ -97,7 +98,7 @@ namespace OutlinerSpace
 
         public static void Tick()
         {
-            if (contentRect == null || !OutlinerElementTemplates.HasBlockTemplate || !OutlinerElementTemplates.HasFileTemplate)
+            if (contentRect == null || !ElementTemplates.HasBlockTemplate || !ElementTemplates.HasFileTemplate)
             {
                 return;
             }
@@ -109,7 +110,7 @@ namespace OutlinerSpace
 
         private static void RefreshIfNeeded()
         {
-            if (contentRect == null || !OutlinerElementTemplates.HasBlockTemplate || !OutlinerElementTemplates.HasFileTemplate)
+            if (contentRect == null || !ElementTemplates.HasBlockTemplate || !ElementTemplates.HasFileTemplate)
             {
                 return;
             }
@@ -118,7 +119,7 @@ namespace OutlinerSpace
             if (machine == null || machine.BuildingBlocks == null) return;
 
             List<BlockBehaviour> blocks = machine.BuildingBlocks;
-            int signature = OutlinerListController.ComputeStructureSignature(blocks);
+            int signature = ListController.ComputeStructureSignature(blocks);
             int version = OutlinerState.DataVersion;
 
             if (!forceRebuild && signature == lastStructureSignature && version == lastDataVersion)
@@ -137,10 +138,10 @@ namespace OutlinerSpace
             DestroyActiveRows();
 
             List<ResolvedGroupEntry> groups = OutlinerState.BuildResolvedGroups(allBlocks);
-            OutlinerRowMetrics fileMetrics = OutlinerElementTemplates.FileMetrics;
-            OutlinerRowMetrics blockMetrics = OutlinerElementTemplates.BlockMetrics;
-            float spacing = OutlinerElementTemplates.RowSpacing;
-            float cursorY = OutlinerElementTemplates.TopPadding;
+            RowMetrics fileMetrics = ElementTemplates.FileMetrics;
+            RowMetrics blockMetrics = ElementTemplates.BlockMetrics;
+            float spacing = ElementTemplates.RowSpacing;
+            float cursorY = ElementTemplates.TopPadding;
 
             for (int i = 0; i < groups.Count; i++)
             {
@@ -151,13 +152,13 @@ namespace OutlinerSpace
                 int memberCount = resolved.MemberEntries.Count;
 
                 // グループ見出し行（ContainerTab の ElementFile を複製）
-                GameObject groupRow = OutlinerElementTemplates.InstantiateFileRow(
+                GameObject groupRow = ElementTemplates.InstantiateFileRow(
                     contentRect,
                     "GroupRow_" + (i + 1)
                 );
                 if (groupRow == null) continue;
 
-                OutlinerElementTemplates.ApplyRowRect(
+                ElementTemplates.ApplyRowRect(
                     groupRow.GetComponent<RectTransform>(),
                     fileMetrics,
                     cursorY,
@@ -165,7 +166,7 @@ namespace OutlinerSpace
                 );
                 cursorY += fileMetrics.Height + spacing;
 
-                Text groupText = OutlinerElementTemplates.FindRowText(groupRow.transform);
+                Text groupText = ElementTemplates.FindRowText(groupRow.transform);
                 if (groupText != null)
                 {
                     groupText.text = group.Name + " (" + memberCount + ")";
@@ -182,25 +183,26 @@ namespace OutlinerSpace
                 selectableRows.Add(groupSelRow);
 
                 int capturedGroupRowIndex = groupRowIndex;
-                OutlinerListController.AttachRowClick(groupRow, groupBg, delegate
+                ListController.AttachRowClick(groupRow, groupBg, delegate
                 {
                     BlockSelectionHelper.HandleGroupListClick(capturedGroupRowIndex, selectableRows);
                 });
 
                 GroupRowView groupView = new GroupRowView();
+                groupView.GroupId = group.Id;
                 groupView.BackgroundImage = groupBg;
                 groupView.NormalColor = groupNormalColor;
                 groupView.MemberEntries = resolved.MemberEntries;
                 groupRowViews.Add(groupView);
 
                 // 矢印ボタンで折りたたみ／展開
-                Transform expandBtnT = OutlinerElementTemplates.FindExpandButton(groupRow.transform);
+                Transform expandBtnT = ElementTemplates.FindExpandButton(groupRow.transform);
                 if (expandBtnT != null)
                 {
-                    RectTransform iconRect = OutlinerElementTemplates.FindButtonIconRect(expandBtnT);
+                    RectTransform iconRect = ElementTemplates.FindButtonIconRect(expandBtnT);
                     if (iconRect != null)
                     {
-                        float angleZ = group.IsExpanded ? 0f : OutlinerUIController.COLLAPSED_ICON_ANGLE_Z;
+                        float angleZ = group.IsExpanded ? 0f : UIController.COLLAPSED_ICON_ANGLE_Z;
                         iconRect.localEulerAngles = new Vector3(0f, 0f, angleZ);
                     }
 
@@ -233,13 +235,13 @@ namespace OutlinerSpace
                     int placementIndex = resolved.PlacementIndices[j];
                     BlockBehaviour rep = entry[0];
 
-                    GameObject blockRow = OutlinerElementTemplates.InstantiateBlockRow(
+                    GameObject blockRow = ElementTemplates.InstantiateBlockRow(
                         contentRect,
                         "GroupMemberRow_" + (i + 1) + "_" + (j + 1)
                     );
                     if (blockRow == null) continue;
 
-                    OutlinerElementTemplates.ApplyRowRect(
+                    ElementTemplates.ApplyRowRect(
                         blockRow.GetComponent<RectTransform>(),
                         blockMetrics,
                         cursorY,
@@ -247,10 +249,10 @@ namespace OutlinerSpace
                     );
                     cursorY += blockMetrics.Height + spacing;
 
-                    Text blockText = OutlinerElementTemplates.FindRowText(blockRow.transform);
+                    Text blockText = ElementTemplates.FindRowText(blockRow.transform);
                     if (blockText != null)
                     {
-                        blockText.text = OutlinerListController.FormatBlockLabel(placementIndex, rep, entry.Count);
+                        blockText.text = ListController.FormatBlockLabel(placementIndex, rep, entry.Count);
                     }
 
                     Image blockBg = blockRow.GetComponent<Image>();
@@ -265,11 +267,11 @@ namespace OutlinerSpace
                     selectableRows.Add(memberSelRow);
 
                     int capturedMemberRowIndex = memberRowIndex;
-                    OutlinerListController.AttachRowClick(blockRow, blockBg, delegate
+                    ListController.AttachRowClick(blockRow, blockBg, delegate
                     {
                         BlockSelectionHelper.HandleGroupListClick(capturedMemberRowIndex, selectableRows);
                     });
-                    OutlinerListController.BindChildButtonClick(blockRow.transform, "BlockButton", delegate
+                    ListController.BindChildButtonClick(blockRow.transform, "BlockButton", delegate
                     {
                         BlockSelectionHelper.HandleGroupListClick(capturedMemberRowIndex, selectableRows);
                     });
@@ -284,7 +286,7 @@ namespace OutlinerSpace
                 }
             }
 
-            float minHeight = OutlinerElementTemplates.GetMinContentHeight(viewportRect, scrollViewRect);
+            float minHeight = ElementTemplates.GetMinContentHeight(viewportRect, scrollViewRect);
             float neededHeight = cursorY + BOTTOM_PADDING;
             float finalHeight = (neededHeight > minHeight) ? neededHeight : minHeight;
             contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, finalHeight);
@@ -343,18 +345,20 @@ namespace OutlinerSpace
                     }
                 }
 
+                bool isExplicitSelected = BlockSelectionHelper.IsGroupSelected(view.GroupId);
+
                 Color targetColor;
-                if (totalReps == 0 || selectedReps == 0)
-                {
-                    targetColor = view.NormalColor;
-                }
-                else if (selectedReps == totalReps)
+                if (isExplicitSelected || (totalReps > 0 && selectedReps == totalReps))
                 {
                     targetColor = BlockSelectionHelper.SelectedRowColor;
                 }
-                else
+                else if (selectedReps > 0)
                 {
                     targetColor = Color.Lerp(view.NormalColor, BlockSelectionHelper.SelectedRowColor, PARTIAL_SELECT_BLEND);
+                }
+                else
+                {
+                    targetColor = view.NormalColor;
                 }
 
                 if (view.BackgroundImage.color != targetColor)

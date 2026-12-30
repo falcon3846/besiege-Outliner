@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace OutlinerSpace
 {
-    public static class OutlinerWarningOffsetController
+    public static class WarningOffsetController
     {
         private const string WARNING_CONTAINER_PATH = "HUD/Top/Align (Top Left)";
         private const string HEADER_NAME = "Header";
@@ -34,18 +34,18 @@ namespace OutlinerSpace
             Transform headerT = projectRoot.Find(HEADER_NAME);
             if (headerT == null)
             {
-                headerT = OutlinerUIController.FindChildIgnoreCase(projectRoot, HEADER_NAME);
+                headerT = UIController.FindChildIgnoreCase(projectRoot, HEADER_NAME);
             }
             headerRect = (headerT != null) ? headerT.GetComponent<RectTransform>() : null;
 
             Transform panelT = projectRoot.Find(MAIN_PANEL_NAME);
             if (panelT == null)
             {
-                panelT = OutlinerUIController.FindChildIgnoreCase(projectRoot, MAIN_PANEL_NAME);
+                panelT = UIController.FindChildIgnoreCase(projectRoot, MAIN_PANEL_NAME);
             }
             mainPanelRect = (panelT != null) ? panelT.GetComponent<RectTransform>() : null;
 
-            warningContainer = OutlinerUIController.FindHudObject(WARNING_CONTAINER_PATH);
+            warningContainer = UIController.FindHudObject(WARNING_CONTAINER_PATH);
             if (warningContainer == null && !loggedMissingContainer)
             {
                 loggedMissingContainer = true;
@@ -67,8 +67,8 @@ namespace OutlinerSpace
         {
             if (warningContainer == null)
             {
-                if (OutlinerUIController.CurrentProjectObject == null) return;
-                warningContainer = OutlinerUIController.FindHudObject(WARNING_CONTAINER_PATH);
+                if (UIController.CurrentProjectObject == null) return;
+                warningContainer = UIController.FindHudObject(WARNING_CONTAINER_PATH);
                 if (warningContainer == null) return;
             }
 
@@ -78,7 +78,7 @@ namespace OutlinerSpace
 
         private static Vector3 ComputeDesiredWorldShift()
         {
-            GameObject projectObj = OutlinerUIController.CurrentProjectObject;
+            GameObject projectObj = UIController.CurrentProjectObject;
 
             // Outliner 自体が非表示（シミュレーション中等）なら元のバニラ位置へ戻す
             if (projectObj == null || !projectObj.activeInHierarchy || StatMaster.levelSimulating)
@@ -86,7 +86,7 @@ namespace OutlinerSpace
                 return Vector3.zero;
             }
 
-            if (OutlinerUIController.IsMainPanelOpen)
+            if (UIController.IsMainPanelOpen)
             {
                 // 展開中：警告を Outliner の右隣へ移動
                 float rightEdgeX;

@@ -9,24 +9,31 @@ namespace OutlinerSpace
             if (Mod.SceneNotPlayable()) return;
 
             bool isEditing = !StatMaster.levelSimulating;
-            OutlinerUIController.SetProjectVisible(isEditing);
+            UIController.SetProjectVisible(isEditing);
 
-            if (!isEditing) return;
+            if (!isEditing)
+            {
+                RenameWindowController.Close();
+                return;
+            }
 
             if (Mod.CanUseMod())
             {
                 BlockSelectionHelper.SyncExternalSelection();
             }
 
-            if (!OutlinerUIController.IsMainPanelOpen) return;
+            if (!UIController.IsMainPanelOpen) return;
 
-            if (OutlinerTabController.CurrentTab == OutlinerTab.Hierarchy)
+            RenameWindowController.Tick();
+            GroupActionController.Tick();
+
+            if (TabController.CurrentTab == TabType.Hierarchy)
             {
-                OutlinerListController.Tick();
+                ListController.Tick();
             }
-            else if (OutlinerTabController.CurrentTab == OutlinerTab.Group)
+            else if (TabController.CurrentTab == TabType.Group)
             {
-                OutlinerGroupListController.Tick();
+                GroupListController.Tick();
             }
         }
 
@@ -34,7 +41,7 @@ namespace OutlinerSpace
         {
             if (Mod.SceneNotPlayable()) return;
 
-            OutlinerWarningOffsetController.Tick();
+            WarningOffsetController.Tick();
         }
     }
 }

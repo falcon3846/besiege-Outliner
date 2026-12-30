@@ -4,14 +4,14 @@ using UnityEngine.UI;
 
 namespace OutlinerSpace
 {
-    public enum OutlinerTab
+    public enum TabType
     {
         Hierarchy,
         Group,
         Sort
     }
 
-    public static class OutlinerTabController
+    public static class TabController
     {
         private static GameObject boundProjectObject;
 
@@ -27,9 +27,9 @@ namespace OutlinerSpace
         private static readonly Color normalTabColor = new Color(0.023529412f, 0.023529412f, 0.05490196f, 0.39215687f);
         private static readonly Color activeTabColor = new Color(0.18f, 0.36f, 0.55f, 0.85f);
 
-        private static OutlinerTab currentTab = OutlinerTab.Hierarchy;
+        private static TabType currentTab = TabType.Hierarchy;
 
-        public static OutlinerTab CurrentTab
+        public static TabType CurrentTab
         {
             get { return currentTab; }
         }
@@ -55,7 +55,7 @@ namespace OutlinerSpace
             Transform mainPanel = projectRoot.Find("MainPanel");
             if (mainPanel == null)
             {
-                mainPanel = OutlinerUIController.FindChildIgnoreCase(projectRoot, "MainPanel");
+                mainPanel = UIController.FindChildIgnoreCase(projectRoot, "MainPanel");
             }
             if (mainPanel == null)
             {
@@ -67,9 +67,9 @@ namespace OutlinerSpace
             groupTab = FindChildGameObject(mainPanel, "GroupTab");
             sortTab = FindChildGameObject(mainPanel, "SortTab");
 
-            hierarchyButtonBg = BindTabButton(mainPanel, "HierarchyButton", OutlinerTab.Hierarchy);
-            groupButtonBg = BindTabButton(mainPanel, "GroupButton", OutlinerTab.Group);
-            sortButtonBg = BindTabButton(mainPanel, "SortButton", OutlinerTab.Sort);
+            hierarchyButtonBg = BindTabButton(mainPanel, "HierarchyButton", TabType.Hierarchy);
+            groupButtonBg = BindTabButton(mainPanel, "GroupButton", TabType.Group);
+            sortButtonBg = BindTabButton(mainPanel, "SortButton", TabType.Sort);
 
             SwitchTab(currentTab);
         }
@@ -85,34 +85,34 @@ namespace OutlinerSpace
             sortButtonBg = null;
         }
 
-        public static void SwitchTab(OutlinerTab tab)
+        public static void SwitchTab(TabType tab)
         {
             currentTab = tab;
 
-            SetActiveSafe(hierarchyTab, tab == OutlinerTab.Hierarchy);
-            SetActiveSafe(groupTab, tab == OutlinerTab.Group);
-            SetActiveSafe(sortTab, tab == OutlinerTab.Sort);
+            SetActiveSafe(hierarchyTab, tab == TabType.Hierarchy);
+            SetActiveSafe(groupTab, tab == TabType.Group);
+            SetActiveSafe(sortTab, tab == TabType.Sort);
 
-            SetButtonColor(hierarchyButtonBg, tab == OutlinerTab.Hierarchy);
-            SetButtonColor(groupButtonBg, tab == OutlinerTab.Group);
-            SetButtonColor(sortButtonBg, tab == OutlinerTab.Sort);
+            SetButtonColor(hierarchyButtonBg, tab == TabType.Hierarchy);
+            SetButtonColor(groupButtonBg, tab == TabType.Group);
+            SetButtonColor(sortButtonBg, tab == TabType.Sort);
 
-            if (tab == OutlinerTab.Hierarchy)
+            if (tab == TabType.Hierarchy)
             {
-                OutlinerListController.RequestRebuild();
+                ListController.RequestRebuild();
             }
-            else if (tab == OutlinerTab.Group)
+            else if (tab == TabType.Group)
             {
-                OutlinerGroupListController.RequestRebuild();
+                GroupListController.RequestRebuild();
             }
         }
 
-        private static Image BindTabButton(Transform mainPanel, string buttonName, OutlinerTab targetTab)
+        private static Image BindTabButton(Transform mainPanel, string buttonName, TabType targetTab)
         {
             Transform btnTransform = mainPanel.Find(buttonName);
             if (btnTransform == null)
             {
-                btnTransform = OutlinerUIController.FindChildIgnoreCase(mainPanel, buttonName);
+                btnTransform = UIController.FindChildIgnoreCase(mainPanel, buttonName);
             }
             if (btnTransform == null)
             {
@@ -128,7 +128,7 @@ namespace OutlinerSpace
                 nav.mode = Navigation.Mode.None;
                 btn.navigation = nav;
 
-                OutlinerTab captured = targetTab;
+                TabType captured = targetTab;
                 btn.onClick.AddListener(delegate
                 {
                     SwitchTab(captured);
@@ -147,7 +147,7 @@ namespace OutlinerSpace
             Transform t = parent.Find(name);
             if (t == null)
             {
-                t = OutlinerUIController.FindChildIgnoreCase(parent, name);
+                t = UIController.FindChildIgnoreCase(parent, name);
             }
             return (t != null) ? t.gameObject : null;
         }
