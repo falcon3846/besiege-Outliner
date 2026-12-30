@@ -41,6 +41,11 @@ namespace OutlinerSpace
         {
             if (Mod.SceneNotPlayable()) return;
 
+            if (Mod.CanUseMod())
+            {
+                BlockVisibilityHelper.StripHiddenFromSelection();
+            }
+
             WarningOffsetController.Tick();
         }
     }

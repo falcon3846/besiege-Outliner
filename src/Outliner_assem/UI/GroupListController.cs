@@ -19,6 +19,9 @@ namespace OutlinerSpace
             public string GroupId;
             public Image BackgroundImage;
             public Color NormalColor;
+            public Text LabelText;
+            public Color NormalTextColor;
+            public HideButtonRefs HideButton;
             public List<List<BlockBehaviour>> MemberEntries;
         }
 
@@ -26,6 +29,9 @@ namespace OutlinerSpace
         {
             public Image BackgroundImage;
             public Color NormalColor;
+            public Text LabelText;
+            public Color NormalTextColor;
+            public HideButtonRefs HideButton;
             public List<BlockBehaviour> Group;
         }
 
@@ -72,8 +78,6 @@ namespace OutlinerSpace
             if (contentRect == null) return;
 
             contentRect.pivot = new Vector2(contentRect.pivot.x, 1f);
-
-            // UIFactory 保存時に混入した行や孤立行を掃除する
             ElementTemplates.DestroyAllChildren(contentRect);
 
             forceRebuild = true;
@@ -105,7 +109,7 @@ namespace OutlinerSpace
             if (!Mod.CanUseMod()) return;
 
             RefreshIfNeeded();
-            UpdateSelectionVisuals();
+            UpdateRowVisuals();
         }
 
         private static void RefreshIfNeeded()
@@ -151,7 +155,6 @@ namespace OutlinerSpace
                 OutlinerGroupData group = resolved.Group;
                 int memberCount = resolved.MemberEntries.Count;
 
-                // グループ見出し行（ContainerTab の ElementFile を複製）
                 GameObject groupRow = ElementTemplates.InstantiateFileRow(
                     contentRect,
                     "GroupRow_" + (i + 1)
@@ -167,9 +170,11 @@ namespace OutlinerSpace
                 cursorY += fileMetrics.Height + spacing;
 
                 Text groupText = ElementTemplates.FindRowText(groupRow.transform);
+                Color groupNormalTextColor = Color.black;
                 if (groupText != null)
                 {
                     groupText.text = group.Name + " (" + memberCount + ")";
+                    groupNormalTextColor = groupText.color;
                 }
 
                 Image groupBg = groupRow.GetComponent<Image>();
@@ -188,10 +193,29 @@ namespace OutlinerSpace
                     BlockSelectionHelper.HandleGroupListClick(capturedGroupRowIndex, selectableRows);
                 });
 
+                HideButtonRefs groupHideBtn = ListController.FindHideButton(groupRow.transform);
+                if (groupHideBtn.Button != null)
+                {
+                    Navigation nav = new Navigation();
+                    nav.mode = Navigation.Mode.None;
+                    groupHideBtn.Button.navigation = nav;
+
+                    List<List<BlockBehaviour>> capturedMembers = resolved.MemberEntries;
+                    groupHideBtn.Button.onClick.AddListener(delegate
+                    {
+                        bool nextHide = !AreAllMembersHidden(capturedMembers);
+                        BlockVisibilityHelper.SetGroupHidden(capturedMembers, nextHide);
+                    });
+                }
+                ListController.ApplyHideIcons(groupHideBtn, AreAllMembersHidden(resolved.MemberEntries));
+
                 GroupRowView groupView = new GroupRowView();
                 groupView.GroupId = group.Id;
                 groupView.BackgroundImage = groupBg;
                 groupView.NormalColor = groupNormalColor;
+                groupView.LabelText = groupText;
+                groupView.NormalTextColor = groupNormalTextColor;
+                groupView.HideButton = groupHideBtn;
                 groupView.MemberEntries = resolved.MemberEntries;
                 groupRowViews.Add(groupView);
 
@@ -226,7 +250,6 @@ namespace OutlinerSpace
 
                 if (!group.IsExpanded) continue;
 
-                // メンバーブロック行（ContainerTab の ElementBlock を複製、右インデント付き）
                 for (int j = 0; j < memberCount; j++)
                 {
                     List<BlockBehaviour> entry = resolved.MemberEntries[j];
@@ -250,9 +273,11 @@ namespace OutlinerSpace
                     cursorY += blockMetrics.Height + spacing;
 
                     Text blockText = ElementTemplates.FindRowText(blockRow.transform);
+                    Color blockNormalTextColor = Color.white;
                     if (blockText != null)
                     {
                         blockText.text = ListController.FormatBlockLabel(placementIndex, rep, entry.Count);
+                        blockNormalTextColor = blockText.color;
                     }
 
                     Image blockBg = blockRow.GetComponent<Image>();
@@ -276,9 +301,28 @@ namespace OutlinerSpace
                         BlockSelectionHelper.HandleGroupListClick(capturedMemberRowIndex, selectableRows);
                     });
 
+                    HideButtonRefs memberHideBtn = ListController.FindHideButton(blockRow.transform);
+                    if (memberHideBtn.Button != null)
+                    {
+                        Navigation nav = new Navigation();
+                        nav.mode = Navigation.Mode.None;
+                        memberHideBtn.Button.navigation = nav;
+
+                        List<BlockBehaviour> capturedEntry = entry;
+                        memberHideBtn.Button.onClick.AddListener(delegate
+                        {
+                            bool nextHide = !BlockVisibilityHelper.IsEntryHidden(capturedEntry);
+                            BlockVisibilityHelper.SetEntryHidden(capturedEntry, nextHide);
+                        });
+                    }
+                    ListController.ApplyHideIcons(memberHideBtn, BlockVisibilityHelper.IsEntryHidden(entry));
+
                     MemberRowView memberView = new MemberRowView();
                     memberView.BackgroundImage = blockBg;
                     memberView.NormalColor = blockNormalColor;
+                    memberView.LabelText = blockText;
+                    memberView.NormalTextColor = blockNormalTextColor;
+                    memberView.HideButton = memberHideBtn;
                     memberView.Group = entry;
                     memberRowViews.Add(memberView);
 
@@ -291,10 +335,10 @@ namespace OutlinerSpace
             float finalHeight = (neededHeight > minHeight) ? neededHeight : minHeight;
             contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, finalHeight);
 
-            UpdateSelectionVisuals();
+            UpdateRowVisuals();
         }
 
-        private static void UpdateSelectionVisuals()
+        private static void UpdateRowVisuals()
         {
             if (groupRowViews.Count == 0 && memberRowViews.Count == 0) return;
 
@@ -312,23 +356,42 @@ namespace OutlinerSpace
                     return;
                 }
 
-                if (view.BackgroundImage == null) continue;
+                bool isHidden = BlockVisibilityHelper.IsHidden(rep);
+                bool isSelected = !isHidden && selectedSet.Contains(rep);
 
-                bool isSelected = selectedSet.Contains(rep);
-                Color targetColor = isSelected ? BlockSelectionHelper.SelectedRowColor : view.NormalColor;
-                if (view.BackgroundImage.color != targetColor)
+                if (view.BackgroundImage != null)
                 {
-                    view.BackgroundImage.color = targetColor;
+                    Color targetColor = isSelected ? BlockSelectionHelper.SelectedRowColor : view.NormalColor;
+                    if (view.BackgroundImage.color != targetColor)
+                    {
+                        view.BackgroundImage.color = targetColor;
+                    }
                 }
+
+                if (view.LabelText != null)
+                {
+                    Color targetTextColor = isHidden
+                        ? ListController.MakeDimmedColor(view.NormalTextColor)
+                        : view.NormalTextColor;
+                    if (view.LabelText.color != targetTextColor)
+                    {
+                        view.LabelText.color = targetTextColor;
+                    }
+                }
+
+                ListController.ApplyHideIcons(view.HideButton, isHidden);
             }
 
             for (int i = 0; i < groupRowViews.Count; i++)
             {
                 GroupRowView view = groupRowViews[i];
-                if (view == null || view.BackgroundImage == null || view.MemberEntries == null) continue;
+                if (view == null || view.MemberEntries == null) continue;
 
                 int totalReps = 0;
+                int visibleReps = 0;
+                int hiddenReps = 0;
                 int selectedReps = 0;
+
                 for (int j = 0; j < view.MemberEntries.Count; j++)
                 {
                     List<BlockBehaviour> entry = view.MemberEntries[j];
@@ -339,33 +402,78 @@ namespace OutlinerSpace
                     }
 
                     totalReps++;
-                    if (selectedSet.Contains(entry[0]))
+                    bool entryHidden = BlockVisibilityHelper.IsHidden(entry[0]);
+                    if (entryHidden)
                     {
-                        selectedReps++;
+                        hiddenReps++;
+                    }
+                    else
+                    {
+                        visibleReps++;
+                        if (selectedSet.Contains(entry[0]))
+                        {
+                            selectedReps++;
+                        }
                     }
                 }
 
+                bool allHidden = (totalReps > 0 && hiddenReps == totalReps);
                 bool isExplicitSelected = BlockSelectionHelper.IsGroupSelected(view.GroupId);
 
-                Color targetColor;
-                if (isExplicitSelected || (totalReps > 0 && selectedReps == totalReps))
+                if (view.BackgroundImage != null)
                 {
-                    targetColor = BlockSelectionHelper.SelectedRowColor;
-                }
-                else if (selectedReps > 0)
-                {
-                    targetColor = Color.Lerp(view.NormalColor, BlockSelectionHelper.SelectedRowColor, PARTIAL_SELECT_BLEND);
-                }
-                else
-                {
-                    targetColor = view.NormalColor;
+                    Color targetColor;
+                    if (isExplicitSelected || (visibleReps > 0 && selectedReps == visibleReps))
+                    {
+                        targetColor = BlockSelectionHelper.SelectedRowColor;
+                    }
+                    else if (selectedReps > 0)
+                    {
+                        targetColor = Color.Lerp(view.NormalColor, BlockSelectionHelper.SelectedRowColor, PARTIAL_SELECT_BLEND);
+                    }
+                    else
+                    {
+                        targetColor = view.NormalColor;
+                    }
+
+                    if (view.BackgroundImage.color != targetColor)
+                    {
+                        view.BackgroundImage.color = targetColor;
+                    }
                 }
 
-                if (view.BackgroundImage.color != targetColor)
+                if (view.LabelText != null)
                 {
-                    view.BackgroundImage.color = targetColor;
+                    Color targetTextColor = allHidden
+                        ? ListController.MakeDimmedColor(view.NormalTextColor)
+                        : view.NormalTextColor;
+                    if (view.LabelText.color != targetTextColor)
+                    {
+                        view.LabelText.color = targetTextColor;
+                    }
+                }
+
+                ListController.ApplyHideIcons(view.HideButton, allHidden);
+            }
+        }
+
+        private static bool AreAllMembersHidden(List<List<BlockBehaviour>> memberEntries)
+        {
+            if (memberEntries == null || memberEntries.Count == 0) return false;
+
+            int validCount = 0;
+            for (int i = 0; i < memberEntries.Count; i++)
+            {
+                List<BlockBehaviour> entry = memberEntries[i];
+                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
+
+                validCount++;
+                if (!BlockVisibilityHelper.IsHidden(entry[0]))
+                {
+                    return false;
                 }
             }
+            return validCount > 0;
         }
 
         private static void DestroyActiveRows()

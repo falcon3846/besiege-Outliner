@@ -6,18 +6,29 @@ using UnityEngine.UI;
 
 namespace OutlinerSpace
 {
+    public struct HideButtonRefs
+    {
+        public Button Button;
+        public GameObject HideIcon;
+        public GameObject ShowIcon;
+    }
+
     public static class ListController
     {
         private const string HIERARCHY_SCROLL_PATH = "MainPanel/HierarchyTab/ScrollView";
         private const string VIEWPORT_REL_PATH = "Viewport";
         private const string CONTENT_REL_PATH = "Viewport/Content";
         private const float BOTTOM_PADDING = 6f;
+        public const float HIDDEN_TEXT_ALPHA = 0.45f;
 
         private class RowView
         {
             public GameObject RowObject;
             public Image BackgroundImage;
             public Color NormalColor;
+            public Text LabelText;
+            public Color NormalTextColor;
+            public HideButtonRefs HideButton;
             public List<BlockBehaviour> Group;
         }
 
@@ -59,10 +70,7 @@ namespace OutlinerSpace
             contentRect = contentTransform.GetComponent<RectTransform>();
             if (contentRect == null) return;
 
-            // 上端基準で下へ伸びるように Pivot.y を 1 に揃える
             contentRect.pivot = new Vector2(contentRect.pivot.x, 1f);
-
-            // UIFactory 保存時に混入した行や孤立行を掃除する
             ElementTemplates.DestroyAllChildren(contentRect);
 
             forceRebuild = true;
@@ -90,7 +98,7 @@ namespace OutlinerSpace
             if (!Mod.CanUseMod()) return;
 
             RefreshIfNeeded();
-            UpdateSelectionVisuals();
+            UpdateRowVisuals();
         }
 
         private static void RefreshIfNeeded()
@@ -146,15 +154,16 @@ namespace OutlinerSpace
                 cursorY += rowStep;
 
                 Text labelText = ElementTemplates.FindRowText(rowObj.transform);
+                Color normalTextColor = Color.white;
                 if (labelText != null)
                 {
                     labelText.text = displayName;
+                    normalTextColor = labelText.color;
                 }
 
                 Image bgImage = rowObj.GetComponent<Image>();
                 Color normalColor = (bgImage != null) ? bgImage.color : Color.clear;
 
-                // C# 3.0 クロージャ対策：ループ内で別ローカル変数へ束縛する
                 int capturedIndex = rowIndex;
                 AttachRowClick(rowObj, bgImage, delegate
                 {
@@ -165,10 +174,29 @@ namespace OutlinerSpace
                     BlockSelectionHelper.HandleHierarchyClick(capturedIndex, activeRowEntries);
                 });
 
+                HideButtonRefs hideBtn = FindHideButton(rowObj.transform);
+                if (hideBtn.Button != null)
+                {
+                    Navigation nav = new Navigation();
+                    nav.mode = Navigation.Mode.None;
+                    hideBtn.Button.navigation = nav;
+
+                    List<BlockBehaviour> capturedGroup = group;
+                    hideBtn.Button.onClick.AddListener(delegate
+                    {
+                        bool nextHide = !BlockVisibilityHelper.IsEntryHidden(capturedGroup);
+                        BlockVisibilityHelper.SetEntryHidden(capturedGroup, nextHide);
+                    });
+                }
+                ApplyHideIcons(hideBtn, BlockVisibilityHelper.IsEntryHidden(group));
+
                 RowView view = new RowView();
                 view.RowObject = rowObj;
                 view.BackgroundImage = bgImage;
                 view.NormalColor = normalColor;
+                view.LabelText = labelText;
+                view.NormalTextColor = normalTextColor;
+                view.HideButton = hideBtn;
                 view.Group = group;
                 activeRows.Add(view);
                 activeRowEntries.Add(group);
@@ -179,10 +207,10 @@ namespace OutlinerSpace
             float finalHeight = (neededHeight > minHeight) ? neededHeight : minHeight;
             contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, finalHeight);
 
-            UpdateSelectionVisuals();
+            UpdateRowVisuals();
         }
 
-        private static void UpdateSelectionVisuals()
+        private static void UpdateRowVisuals()
         {
             if (activeRows.Count == 0) return;
 
@@ -200,15 +228,79 @@ namespace OutlinerSpace
                     return;
                 }
 
-                if (view.BackgroundImage == null) continue;
+                bool isHidden = BlockVisibilityHelper.IsHidden(rep);
+                bool isSelected = !isHidden && selectedSet.Contains(rep);
 
-                bool isSelected = selectedSet.Contains(rep);
-                Color targetColor = isSelected ? BlockSelectionHelper.SelectedRowColor : view.NormalColor;
-                if (view.BackgroundImage.color != targetColor)
+                if (view.BackgroundImage != null)
                 {
-                    view.BackgroundImage.color = targetColor;
+                    Color targetColor = isSelected ? BlockSelectionHelper.SelectedRowColor : view.NormalColor;
+                    if (view.BackgroundImage.color != targetColor)
+                    {
+                        view.BackgroundImage.color = targetColor;
+                    }
                 }
+
+                if (view.LabelText != null)
+                {
+                    Color targetTextColor = isHidden
+                        ? MakeDimmedColor(view.NormalTextColor)
+                        : view.NormalTextColor;
+                    if (view.LabelText.color != targetTextColor)
+                    {
+                        view.LabelText.color = targetTextColor;
+                    }
+                }
+
+                ApplyHideIcons(view.HideButton, isHidden);
             }
+        }
+
+        public static HideButtonRefs FindHideButton(Transform rowTransform)
+        {
+            HideButtonRefs refs = new HideButtonRefs();
+            if (rowTransform == null) return refs;
+
+            Transform hideT = rowTransform.Find("HideButton");
+            if (hideT == null)
+            {
+                hideT = UIController.FindChildIgnoreCase(rowTransform, "HideButton");
+            }
+            if (hideT == null) return refs;
+
+            refs.Button = hideT.GetComponent<Button>();
+
+            Transform hideIconT = hideT.Find("Empty/HideIcon");
+            if (hideIconT == null)
+            {
+                hideIconT = UIController.FindChildIgnoreCase(hideT, "HideIcon");
+            }
+            refs.HideIcon = (hideIconT != null) ? hideIconT.gameObject : null;
+
+            Transform showIconT = hideT.Find("Empty/ShowIcon");
+            if (showIconT == null)
+            {
+                showIconT = UIController.FindChildIgnoreCase(hideT, "ShowIcon");
+            }
+            refs.ShowIcon = (showIconT != null) ? showIconT.gameObject : null;
+
+            return refs;
+        }
+
+        public static void ApplyHideIcons(HideButtonRefs refs, bool isHidden)
+        {
+            if (refs.HideIcon != null && refs.HideIcon.activeSelf != isHidden)
+            {
+                refs.HideIcon.SetActive(isHidden);
+            }
+            if (refs.ShowIcon != null && refs.ShowIcon.activeSelf != !isHidden)
+            {
+                refs.ShowIcon.SetActive(!isHidden);
+            }
+        }
+
+        public static Color MakeDimmedColor(Color baseColor)
+        {
+            return new Color(baseColor.r, baseColor.g, baseColor.b, baseColor.a * HIDDEN_TEXT_ALPHA);
         }
 
         public static void AttachRowClick(GameObject rowObj, Image bgImage, UnityAction onClick)
@@ -225,7 +317,6 @@ namespace OutlinerSpace
                 rowBtn.targetGraphic = bgImage;
             }
 
-            // 背景色をコード側で直接制御し、Space キーでの誤発火を防ぐ
             rowBtn.transition = Selectable.Transition.None;
             Navigation nav = new Navigation();
             nav.mode = Navigation.Mode.None;

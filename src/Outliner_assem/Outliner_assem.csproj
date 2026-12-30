@@ -71,6 +71,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Blocks\BlockSelectionHelper.cs" />
+    <Compile Include="Blocks\BlockVisibilityHelper.cs" />
     <Compile Include="Data\OutlinerData.cs" />
     <Compile Include="Data\OutlinerState.cs" />
     <Compile Include="Mod.cs" />

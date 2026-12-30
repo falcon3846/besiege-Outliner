@@ -49,9 +49,6 @@ namespace OutlinerSpace
             get { return selectionVersion; }
         }
 
-        /// <summary>
-        /// 最後に選択（または新規作成）したユーザーグループの ID（削除済みなら ""）
-        /// </summary>
         public static string LastSelectedUserGroupId
         {
             get
@@ -71,9 +68,6 @@ namespace OutlinerSpace
             return selectedGroupIds.Contains(groupId);
         }
 
-        /// <summary>
-        /// 現在選択中のユーザーグループ ID 一覧（仮想グループおよび存在しないグループは除外）
-        /// </summary>
         public static List<string> GetSelectedUserGroupIds()
         {
             List<string> result = new List<string>();
@@ -88,9 +82,6 @@ namespace OutlinerSpace
             return result;
         }
 
-        /// <summary>
-        /// 新規グループ作成直後に、3D 選択を維持したままそのグループを選択・リネーム対象にする
-        /// </summary>
         public static void SelectCreatedGroup(string groupId)
         {
             if (OutlinerState.FindUserGroupById(groupId) == null) return;
@@ -102,9 +93,6 @@ namespace OutlinerSpace
             SetGroupHeaderAnchor(groupId);
         }
 
-        /// <summary>
-        /// グループ削除後に、選択中グループ・アンカー・最後に選択したグループを整合させる
-        /// </summary>
         public static void OnGroupsDeleted(List<string> deletedIds)
         {
             if (deletedIds == null || deletedIds.Count == 0) return;
@@ -131,10 +119,6 @@ namespace OutlinerSpace
             }
         }
 
-        /// <summary>
-        /// BuildingBlocks の設置順を保ったまま、
-        /// 通常ブロックは1個、BuildSurface は配下の Node / Edge をまとめた1塊として返す
-        /// </summary>
         public static List<List<BlockBehaviour>> BuildLogicalEntries(List<BlockBehaviour> allBlocks)
         {
             List<List<BlockBehaviour>> entries = new List<List<BlockBehaviour>>();
@@ -143,7 +127,6 @@ namespace OutlinerSpace
             List<BlockBehaviour> surfaceOwnedParts = new List<BlockBehaviour>();
             HashSet<Guid> seenGuids = new HashSet<Guid>();
 
-            // 先に全 BuildSurface が所有している Node / Edge を把握しておく
             for (int i = 0; i < allBlocks.Count; i++)
             {
                 BlockBehaviour bb = allBlocks[i];
@@ -155,13 +138,11 @@ namespace OutlinerSpace
                 CollectSurfaceParts(surface, surfaceOwnedParts);
             }
 
-            // BuildingBlocks の並び順（設置順）に論理エントリを構築
             for (int i = 0; i < allBlocks.Count; i++)
             {
                 BlockBehaviour b = allBlocks[i];
                 if (b == null || b.gameObject == null) continue;
 
-                // 同一 Guid の重複混入のみ除外する（別 Guid の複数コアブロックは保持）
                 if (b.Guid != Guid.Empty && seenGuids.Contains(b.Guid))
                 {
                     continue;
@@ -179,7 +160,6 @@ namespace OutlinerSpace
                     continue;
                 }
 
-                // いずれかの BuildSurface に属する Node(71) / Edge(72) は単独項目としては出さない
                 if ((b.BlockID == 71 || b.BlockID == 72) && surfaceOwnedParts.Contains(b))
                 {
                     continue;
@@ -248,9 +228,6 @@ namespace OutlinerSpace
             return set;
         }
 
-        /// <summary>
-        /// 現在選択中のブロックに対応する論理エントリの代表 Guid 一覧（設置順・重複なし）を返す
-        /// </summary>
         public static List<Guid> GetSelectedLogicalRepGuids()
         {
             List<Guid> result = new List<Guid>();
@@ -289,9 +266,6 @@ namespace OutlinerSpace
             return result;
         }
 
-        /// <summary>
-        /// 3D ビュー側（UI 外）で起きた選択変化を検知してアンカーを更新する
-        /// </summary>
         public static void SyncExternalSelection()
         {
             List<BlockBehaviour> current = GetCurrentSelection();
@@ -365,7 +339,10 @@ namespace OutlinerSpace
             {
                 for (int i = 0; i < targets.Count; i++)
                 {
-                    ISelectable selectable = targets[i] as ISelectable;
+                    BlockBehaviour bb = targets[i];
+                    if (bb == null || BlockVisibilityHelper.IsHidden(bb)) continue;
+
+                    ISelectable selectable = bb as ISelectable;
                     if (selectable != null && !entities.Contains(selectable))
                     {
                         entities.Add(selectable);
@@ -373,7 +350,6 @@ namespace OutlinerSpace
                 }
             }
 
-            // ブロックを選択するときだけ、移動／回転／スケール以外のモードから移動モードへ切り替える
             if (entities.Count > 0)
             {
                 EnsureTransformToolActive();
@@ -388,7 +364,6 @@ namespace OutlinerSpace
                 sc.Select(before, entities);
             }
 
-            // UI 由来の選択変更を即座に記録し、直後の SyncExternalSelection での誤検知を防ぐ
             CaptureCurrentSelectionInto(lastObservedSelection);
             selectionVersion++;
 
@@ -415,7 +390,6 @@ namespace OutlinerSpace
                 }
             }
 
-            // フォールバック
             StatMaster.Mode.selectedTool = StatMaster.Tool.Translate;
         }
 
@@ -448,6 +422,9 @@ namespace OutlinerSpace
             List<BlockBehaviour> clickedGroup = rowEntries[clickedIndex];
             if (clickedGroup == null || clickedGroup.Count == 0 || clickedGroup[0] == null) return;
 
+            // 非表示中のブロック単体クリックは無視
+            if (BlockVisibilityHelper.IsEntryHidden(clickedGroup)) return;
+
             selectedGroupIds.Clear();
 
             if (IsShiftHeld())
@@ -462,7 +439,7 @@ namespace OutlinerSpace
                     int end = (anchorIndex > clickedIndex) ? anchorIndex : clickedIndex;
                     for (int i = start; i <= end; i++)
                     {
-                        AddUniqueBlocks(rowEntries[i], nextSelection);
+                        AddUniqueVisibleBlocks(rowEntries[i], nextSelection);
                     }
 
                     SelectBlocks(nextSelection);
@@ -486,7 +463,7 @@ namespace OutlinerSpace
                     {
                         nextSelection.Remove(bb);
                     }
-                    else if (!nextSelection.Contains(bb))
+                    else if (!BlockVisibilityHelper.IsHidden(bb) && !nextSelection.Contains(bb))
                     {
                         nextSelection.Add(bb);
                     }
@@ -508,7 +485,6 @@ namespace OutlinerSpace
                 return;
             }
 
-            // 通常クリック：その項目だけが選択中なら解除、それ以外は単一選択＋アンカー更新
             ResetShiftBase();
             List<BlockBehaviour> current = CopyCurrentSelection();
             if (IsExactSelection(current, clickedGroup))
@@ -536,6 +512,10 @@ namespace OutlinerSpace
                 {
                     return;
                 }
+                if (BlockVisibilityHelper.IsEntryHidden(clicked.Blocks))
+                {
+                    return;
+                }
             }
 
             if (IsShiftHeld())
@@ -558,12 +538,12 @@ namespace OutlinerSpace
 
                         if (!r.IsGroupHeader)
                         {
-                            AddUniqueBlocks(r.Blocks, nextSelection);
+                            AddUniqueVisibleBlocks(r.Blocks, nextSelection);
                         }
                         else if (bothGroupHeaders || i == anchorIndex || i == clickedIndex)
                         {
                             AddSelectedGroupId(r.GroupId);
-                            AddUniqueGroupEntries(r.MemberEntries, nextSelection);
+                            AddUniqueVisibleGroupEntries(r.MemberEntries, nextSelection);
                         }
                     }
 
@@ -597,7 +577,7 @@ namespace OutlinerSpace
                         {
                             nextSelection.Remove(bb);
                         }
-                        else if (!nextSelection.Contains(bb))
+                        else if (!BlockVisibilityHelper.IsHidden(bb) && !nextSelection.Contains(bb))
                         {
                             nextSelection.Add(bb);
                         }
@@ -618,22 +598,22 @@ namespace OutlinerSpace
                 }
                 else
                 {
-                    List<BlockBehaviour> groupBlocks = new List<BlockBehaviour>();
-                    List<BlockBehaviour> repBlocks = new List<BlockBehaviour>();
-                    CollectGroupBlocks(clicked.MemberEntries, groupBlocks, repBlocks);
+                    List<BlockBehaviour> visibleBlocks = new List<BlockBehaviour>();
+                    List<BlockBehaviour> visibleReps = new List<BlockBehaviour>();
+                    CollectVisibleGroupBlocks(clicked.MemberEntries, visibleBlocks, visibleReps);
 
                     bool isGroupMarked = selectedGroupIds.Contains(clicked.GroupId);
-                    bool allRepsSelected = (repBlocks.Count > 0);
-                    for (int i = 0; i < repBlocks.Count; i++)
+                    bool allRepsSelected = (visibleReps.Count > 0);
+                    for (int i = 0; i < visibleReps.Count; i++)
                     {
-                        if (!nextSelection.Contains(repBlocks[i]))
+                        if (!nextSelection.Contains(visibleReps[i]))
                         {
                             allRepsSelected = false;
                             break;
                         }
                     }
 
-                    bool shouldDeselect = (groupBlocks.Count == 0)
+                    bool shouldDeselect = (visibleBlocks.Count == 0)
                         ? isGroupMarked
                         : (isGroupMarked || allRepsSelected);
 
@@ -641,12 +621,12 @@ namespace OutlinerSpace
                     {
                         selectedGroupIds.Remove(clicked.GroupId);
 
-                        for (int i = 0; i < groupBlocks.Count; i++)
+                        for (int i = 0; i < visibleBlocks.Count; i++)
                         {
-                            nextSelection.Remove(groupBlocks[i]);
+                            nextSelection.Remove(visibleBlocks[i]);
                         }
 
-                        if (groupBlocks.Count > 0)
+                        if (visibleBlocks.Count > 0)
                         {
                             SelectBlocks(nextSelection);
                         }
@@ -667,15 +647,15 @@ namespace OutlinerSpace
                         AddSelectedGroupId(clicked.GroupId);
                         RememberUserGroupSelection(clicked.GroupId);
 
-                        for (int i = 0; i < groupBlocks.Count; i++)
+                        for (int i = 0; i < visibleBlocks.Count; i++)
                         {
-                            if (!nextSelection.Contains(groupBlocks[i]))
+                            if (!nextSelection.Contains(visibleBlocks[i]))
                             {
-                                nextSelection.Add(groupBlocks[i]);
+                                nextSelection.Add(visibleBlocks[i]);
                             }
                         }
 
-                        if (groupBlocks.Count > 0)
+                        if (visibleBlocks.Count > 0)
                         {
                             SelectBlocks(nextSelection);
                         }
@@ -686,7 +666,6 @@ namespace OutlinerSpace
                 return;
             }
 
-            // 通常クリック：その項目／グループだけが選択中なら解除、それ以外は選択＋アンカー更新
             ResetShiftBase();
             List<BlockBehaviour> current = CopyCurrentSelection();
             if (!clicked.IsGroupHeader)
@@ -705,16 +684,16 @@ namespace OutlinerSpace
             }
             else
             {
-                List<BlockBehaviour> groupBlocks = new List<BlockBehaviour>();
+                List<BlockBehaviour> visibleBlocks = new List<BlockBehaviour>();
                 List<BlockBehaviour> unusedReps = new List<BlockBehaviour>();
-                CollectGroupBlocks(clicked.MemberEntries, groupBlocks, unusedReps);
+                CollectVisibleGroupBlocks(clicked.MemberEntries, visibleBlocks, unusedReps);
 
                 bool isOnlyThisGroupSelected =
                     (selectedGroupIds.Count == 1 && selectedGroupIds[0] == clicked.GroupId);
 
-                if (groupBlocks.Count == 0)
+                if (visibleBlocks.Count == 0)
                 {
-                    // 空グループのトグル選択
+                    // 空グループまたは全員非表示のグループ見出しをトグル選択（リネーム・削除用）
                     if (isOnlyThisGroupSelected && current.Count == 0)
                     {
                         selectedGroupIds.Clear();
@@ -731,7 +710,7 @@ namespace OutlinerSpace
                 }
 
                 if ((isOnlyThisGroupSelected || selectedGroupIds.Count == 0) &&
-                    IsExactSelection(current, groupBlocks))
+                    IsExactSelection(current, visibleBlocks))
                 {
                     selectedGroupIds.Clear();
                     ClearAnchor();
@@ -743,7 +722,7 @@ namespace OutlinerSpace
                 AddSelectedGroupId(clicked.GroupId);
                 RememberUserGroupSelection(clicked.GroupId);
                 SetGroupHeaderAnchor(clicked.GroupId);
-                SelectBlocks(groupBlocks);
+                SelectBlocks(visibleBlocks);
             }
         }
 
@@ -783,7 +762,7 @@ namespace OutlinerSpace
             for (int i = 0; i < targetBlocks.Count; i++)
             {
                 BlockBehaviour bb = targetBlocks[i];
-                if (bb != null)
+                if (bb != null && !BlockVisibilityHelper.IsHidden(bb))
                 {
                     targetSet.Add(bb);
                 }
@@ -942,7 +921,7 @@ namespace OutlinerSpace
             anchorRawBlock = null;
         }
 
-        private static void CollectGroupBlocks(
+        private static void CollectVisibleGroupBlocks(
             List<List<BlockBehaviour>> memberEntries,
             List<BlockBehaviour> groupBlocks,
             List<BlockBehaviour> repBlocks)
@@ -953,34 +932,37 @@ namespace OutlinerSpace
             {
                 List<BlockBehaviour> entry = memberEntries[i];
                 if (entry == null || entry.Count == 0 || entry[0] == null) continue;
+                if (BlockVisibilityHelper.IsEntryHidden(entry)) continue;
 
                 if (!repBlocks.Contains(entry[0]))
                 {
                     repBlocks.Add(entry[0]);
                 }
 
-                AddUniqueBlocks(entry, groupBlocks);
+                AddUniqueVisibleBlocks(entry, groupBlocks);
             }
         }
 
-        private static void AddUniqueGroupEntries(List<List<BlockBehaviour>> memberEntries, List<BlockBehaviour> destination)
+        private static void AddUniqueVisibleGroupEntries(
+            List<List<BlockBehaviour>> memberEntries,
+            List<BlockBehaviour> destination)
         {
             if (memberEntries == null) return;
 
             for (int i = 0; i < memberEntries.Count; i++)
             {
-                AddUniqueBlocks(memberEntries[i], destination);
+                AddUniqueVisibleBlocks(memberEntries[i], destination);
             }
         }
 
-        private static void AddUniqueBlocks(List<BlockBehaviour> source, List<BlockBehaviour> destination)
+        private static void AddUniqueVisibleBlocks(List<BlockBehaviour> source, List<BlockBehaviour> destination)
         {
             if (source == null || destination == null) return;
 
             for (int i = 0; i < source.Count; i++)
             {
                 BlockBehaviour bb = source[i];
-                if (bb != null && !destination.Contains(bb))
+                if (bb != null && !BlockVisibilityHelper.IsHidden(bb) && !destination.Contains(bb))
                 {
                     destination.Add(bb);
                 }

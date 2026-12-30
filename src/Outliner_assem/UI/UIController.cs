@@ -1,7 +1,6 @@
 using Besiege.UI;
 using Besiege.UI.Serialization;
 using Modding;
-using SRDebugger.UI.Other;
 using System;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -11,18 +10,15 @@ namespace OutlinerSpace
 {
     public static class UIController
     {
-        // UIFactory 3 で保存するプロジェクト名と一致させる
         public const string PROJECT_NAME = "OutlinerUI";
-
-        // 折りたたみ時の矢印アイコン回転角（90f = 右向き、180f = 上向き）
         public const float COLLAPSED_ICON_ANGLE_Z = 90f;
 
         private const string HUD_TOP_LEFT_PATH = "HUD/TopBar/Align (Top Left)";
         private const string HEADER_TOGGLE_PATH = "Header/IconButton";
         private const string HEADER_ICON_REL_PATH = "Icon";
         private const string MAIN_PANEL_NAME = "MainPanel";
+        private const string SHOW_ALL_BUTTON_PATH = "MainPanel/ShowAllButton";
 
-        // LossyScale = 0.01 のため 0.1 = 画面上 10px 相当（UI デザイン確定後に微調整）
         private static readonly Vector3 HUD_LOCAL_OFFSET = new Vector3(0.1f, -0.9f, 8f);
 
         private static GameObject currentProjectObject;
@@ -64,6 +60,7 @@ namespace OutlinerSpace
 
         public static void ClearUI()
         {
+            BlockVisibilityHelper.ClearHiddenRecords();
             WarningOffsetController.Clear();
             RenameWindowController.ClearUI();
             GroupActionController.ClearUI();
@@ -110,7 +107,6 @@ namespace OutlinerSpace
                     ModConsole.Log("Outliner : '" + HUD_TOP_LEFT_PATH + "' が見つかりません。");
                 }
 
-                // 重複生成ガード（生成前チェックのみ）
                 if (hudParent != null)
                 {
                     GameObject existing = FindExistingProject(hudParent);
@@ -206,7 +202,7 @@ namespace OutlinerSpace
         private static void BindSubControllers(Transform projectRoot)
         {
             ElementTemplates.Bind(projectRoot);
-            BindMainPanelToggle(projectRoot);
+            BindMainPanelControls(projectRoot);
             WarningOffsetController.BindUI(projectRoot);
             RenameWindowController.BindUI(projectRoot);
             GroupActionController.BindUI(projectRoot);
@@ -215,7 +211,7 @@ namespace OutlinerSpace
             GroupListController.BindUI(projectRoot);
         }
 
-        private static void BindMainPanelToggle(Transform projectRoot)
+        private static void BindMainPanelControls(Transform projectRoot)
         {
             if (projectRoot == null) return;
 
@@ -243,31 +239,68 @@ namespace OutlinerSpace
             {
                 toggleBtnT = FindChildIgnoreCase(projectRoot, "IconButton");
             }
-            if (toggleBtnT == null)
+            if (toggleBtnT != null)
             {
-                ModConsole.Log("Outliner : '" + HEADER_TOGGLE_PATH + "' が見つかりません。");
-                SetMainPanelOpen(isMainPanelOpen);
-                return;
-            }
+                Transform iconT = toggleBtnT.Find(HEADER_ICON_REL_PATH);
+                if (iconT == null)
+                {
+                    iconT = FindChildIgnoreCase(toggleBtnT, HEADER_ICON_REL_PATH);
+                }
+                headerIconRect = (iconT != null) ? iconT.GetComponent<RectTransform>() : null;
 
-            Transform iconT = toggleBtnT.Find(HEADER_ICON_REL_PATH);
-            if (iconT == null)
-            {
-                iconT = FindChildIgnoreCase(toggleBtnT, HEADER_ICON_REL_PATH);
-            }
-            headerIconRect = (iconT != null) ? iconT.GetComponent<RectTransform>() : null;
-
-            Button toggleBtn = toggleBtnT.GetComponent<Button>();
-            if (toggleBtn != null)
-            {
-                toggleBtn.onClick.AddListener(ToggleMainPanel);
+                Button toggleBtn = toggleBtnT.GetComponent<Button>();
+                if (toggleBtn != null)
+                {
+                    Navigation nav = new Navigation();
+                    nav.mode = Navigation.Mode.None;
+                    toggleBtn.navigation = nav;
+                    toggleBtn.onClick.AddListener(ToggleMainPanel);
+                }
+                else
+                {
+                    ModConsole.Log("Outliner : '" + HEADER_TOGGLE_PATH + "' に Button コンポーネントがありません。");
+                }
             }
             else
             {
-                ModConsole.Log("Outliner : '" + HEADER_TOGGLE_PATH + "' に Button コンポーネントがありません。");
+                ModConsole.Log("Outliner : '" + HEADER_TOGGLE_PATH + "' が見つかりません。");
+            }
+
+            // ShowAllButton（all show）接続
+            Transform showAllT = projectRoot.Find(SHOW_ALL_BUTTON_PATH);
+            if (showAllT == null)
+            {
+                showAllT = FindChildIgnoreCase(projectRoot, "ShowAllButton");
+            }
+            if (showAllT != null)
+            {
+                Button showAllBtn = showAllT.GetComponent<Button>();
+                if (showAllBtn != null)
+                {
+                    Navigation nav = new Navigation();
+                    nav.mode = Navigation.Mode.None;
+                    showAllBtn.navigation = nav;
+                    showAllBtn.onClick.AddListener(OnShowAllClicked);
+                }
+                else
+                {
+                    ModConsole.Log("Outliner : '" + SHOW_ALL_BUTTON_PATH + "' に Button コンポーネントがありません。");
+                }
+            }
+            else
+            {
+                ModConsole.Log("Outliner : '" + SHOW_ALL_BUTTON_PATH + "' が見つかりません。");
             }
 
             SetMainPanelOpen(isMainPanelOpen);
+        }
+
+        private static void OnShowAllClicked()
+        {
+            if (StatMaster.levelSimulating) return;
+            if (!Mod.CanUseMod()) return;
+
+            BlockVisibilityHelper.RestoreAllHiddenBlocks();
         }
 
         private static GameObject FindExistingProject(Transform parent)
