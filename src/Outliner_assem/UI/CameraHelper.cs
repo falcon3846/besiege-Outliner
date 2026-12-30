@@ -36,6 +36,11 @@ namespace OutlinerSpace
                 Unlock();
                 return;
             }
+            if (DragDropHelper.IsDragging)
+            {
+                Lock();
+                return;
+            }
 
             bool pointerOver = IsPointerOverOutliner();
             bool hasCameraInput =

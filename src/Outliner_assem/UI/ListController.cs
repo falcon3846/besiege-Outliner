@@ -1,7 +1,9 @@
+using System;
 using System.Collections.Generic;
 using Modding;
 using UnityEngine;
 using UnityEngine.Events;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace OutlinerSpace
@@ -45,15 +47,46 @@ namespace OutlinerSpace
             public List<BlockBehaviour> Group;
         }
 
+        private class DragRowMeta
+        {
+            public GameObject RowObject;
+            public bool IsFolder;
+            public string FolderId;
+            public Guid RepGuid;
+            public bool IsCoreBlock;
+            public bool IsExpanded;
+            public string ParentFolderId;
+            public int IndexInParent;
+            public int Depth;
+            public float TopY;
+            public float BottomY;
+            public float IndentX;
+        }
+
         private static RectTransform scrollViewRect;
+        private static ScrollRect scrollRect;
         private static RectTransform viewportRect;
         private static RectTransform contentRect;
         private static GameObject scrollBackdrop;
+        private static RectTransform insertLineRect;
 
         private static readonly List<GameObject> activeRows = new List<GameObject>();
         private static readonly List<FolderRowView> folderRowViews = new List<FolderRowView>();
         private static readonly List<BlockRowView> blockRowViews = new List<BlockRowView>();
         private static readonly List<HierarchySelectableRow> selectableRows = new List<HierarchySelectableRow>();
+        private static readonly List<DragRowMeta> dragRows = new List<DragRowMeta>();
+
+        // ドラッグ状態
+        private static bool isDragging = false;
+        private static readonly List<OutlinerChildRef> draggedItems = new List<OutlinerChildRef>();
+        private static readonly HashSet<string> draggedFolderIds = new HashSet<string>();
+        private static readonly HashSet<Guid> draggedBlockGuids = new HashSet<Guid>();
+        private static PointerEventData lastDragEventData = null;
+
+        private static bool hasValidDrop = false;
+        private static bool dropIntoFolder = false;
+        private static string dropTargetParentId = "";
+        private static int dropTargetIndex = -1;
 
         private static int lastStructureSignature = 0;
         private static int lastDataVersion = -1;
@@ -71,6 +104,7 @@ namespace OutlinerSpace
                 return;
             }
             scrollViewRect = svTransform.GetComponent<RectTransform>();
+            scrollRect = svTransform.GetComponent<ScrollRect>();
 
             Transform vpTransform = svTransform.Find(VIEWPORT_REL_PATH);
             if (vpTransform != null)
@@ -91,6 +125,7 @@ namespace OutlinerSpace
             contentRect.pivot = new Vector2(contentRect.pivot.x, 1f);
             ElementTemplates.DestroyAllChildren(contentRect);
             scrollBackdrop = ElementTemplates.InstantiateScrollBackdrop(contentRect, "ScrollBackdrop");
+            insertLineRect = DragDropHelper.CreateInsertLine(contentRect, "HierarchyInsertLine");
 
             forceRebuild = true;
             RefreshIfNeeded();
@@ -98,6 +133,7 @@ namespace OutlinerSpace
 
         public static void ClearUI()
         {
+            CancelDrag();
             DestroyActiveRows();
             if (scrollBackdrop != null)
             {
@@ -105,7 +141,14 @@ namespace OutlinerSpace
                 UnityEngine.Object.Destroy(scrollBackdrop);
                 scrollBackdrop = null;
             }
+            if (insertLineRect != null)
+            {
+                insertLineRect.gameObject.SetActive(false);
+                UnityEngine.Object.Destroy(insertLineRect.gameObject);
+                insertLineRect = null;
+            }
             scrollViewRect = null;
+            scrollRect = null;
             viewportRect = null;
             contentRect = null;
             lastStructureSignature = 0;
@@ -122,6 +165,22 @@ namespace OutlinerSpace
         {
             if (contentRect == null || !ElementTemplates.HasBlockTemplate) return;
             if (!Mod.CanUseMod()) return;
+
+            if (isDragging)
+            {
+                if (Input.GetKeyDown(KeyCode.Escape) || Input.GetMouseButtonDown(1))
+                {
+                    CancelDrag();
+                }
+                else if (lastDragEventData != null &&
+                    DragDropHelper.UpdateEdgeAutoScroll(scrollRect, viewportRect, contentRect, lastDragEventData))
+                {
+                    UpdateDropPreview(lastDragEventData);
+                }
+
+                UpdateRowVisuals();
+                return;
+            }
 
             RefreshIfNeeded();
             UpdateRowVisuals();
@@ -177,13 +236,15 @@ namespace OutlinerSpace
                     );
                     if (folderObj == null) continue;
 
+                    float topY = cursorY;
                     ElementTemplates.ApplyRowRect(
                         folderObj.GetComponent<RectTransform>(),
                         fileMetrics,
-                        cursorY,
+                        topY,
                         indentX
                     );
-                    cursorY += fileMetrics.Height + spacing;
+                    float bottomY = topY + fileMetrics.Height;
+                    cursorY = bottomY + spacing;
 
                     Text folderText = ElementTemplates.FindRowText(folderObj.transform);
                     Color normalTextColor = Color.black;
@@ -203,11 +264,32 @@ namespace OutlinerSpace
                     selRow.MemberEntries = row.DescendantEntries;
                     selectableRows.Add(selRow);
 
+                    DragRowMeta meta = new DragRowMeta();
+                    meta.RowObject = folderObj;
+                    meta.IsFolder = true;
+                    meta.FolderId = folder.Id;
+                    meta.IsExpanded = folder.IsExpanded;
+                    meta.ParentFolderId = (row.ParentFolderId != null) ? row.ParentFolderId : "";
+                    meta.IndexInParent = row.IndexInParent;
+                    meta.Depth = row.Depth;
+                    meta.TopY = topY;
+                    meta.BottomY = bottomY;
+                    meta.IndentX = indentX;
+                    dragRows.Add(meta);
+
                     int capturedIndex = rowIndex;
                     AttachRowClick(folderObj, folderBg, delegate
                     {
                         BlockSelectionHelper.HandleHierarchyListClick(capturedIndex, selectableRows);
                     });
+                    DragDropHelper.AttachDragHandle(
+                        folderObj.transform,
+                        capturedIndex,
+                        OnRowBeginDrag,
+                        OnRowDrag,
+                        OnRowEndDrag,
+                        OnRowCancelDrag
+                    );
 
                     HideButtonRefs hideBtn = FindHideButton(folderObj.transform);
                     if (hideBtn.Button != null)
@@ -275,13 +357,15 @@ namespace OutlinerSpace
                     );
                     if (blockObj == null) continue;
 
+                    float topY = cursorY;
                     ElementTemplates.ApplyRowRect(
                         blockObj.GetComponent<RectTransform>(),
                         blockMetrics,
-                        cursorY,
+                        topY,
                         indentX
                     );
-                    cursorY += blockMetrics.Height + spacing;
+                    float bottomY = topY + blockMetrics.Height;
+                    cursorY = bottomY + spacing;
 
                     Text labelText = ElementTemplates.FindRowText(blockObj.transform);
                     Color normalTextColor = Color.white;
@@ -301,6 +385,19 @@ namespace OutlinerSpace
                     selRow.Blocks = entry;
                     selectableRows.Add(selRow);
 
+                    DragRowMeta meta = new DragRowMeta();
+                    meta.RowObject = blockObj;
+                    meta.IsFolder = false;
+                    meta.RepGuid = rep.Guid;
+                    meta.IsCoreBlock = (rep.BlockID == 0);
+                    meta.ParentFolderId = (row.ParentFolderId != null) ? row.ParentFolderId : "";
+                    meta.IndexInParent = row.IndexInParent;
+                    meta.Depth = row.Depth;
+                    meta.TopY = topY;
+                    meta.BottomY = bottomY;
+                    meta.IndentX = indentX;
+                    dragRows.Add(meta);
+
                     int capturedIndex = rowIndex;
                     BlockBehaviour capturedRep = rep;
                     AttachRowClick(blockObj, bgImage, delegate
@@ -311,6 +408,14 @@ namespace OutlinerSpace
                     {
                         CameraHelper.FocusBlock(capturedRep);
                     });
+                    DragDropHelper.AttachDragHandle(
+                        blockObj.transform,
+                        capturedIndex,
+                        OnRowBeginDrag,
+                        OnRowDrag,
+                        OnRowEndDrag,
+                        OnRowCancelDrag
+                    );
 
                     HideButtonRefs hideBtn = FindHideButton(blockObj.transform);
                     if (hideBtn.Button != null)
@@ -353,6 +458,326 @@ namespace OutlinerSpace
 
             UpdateRowVisuals();
         }
+
+        // ------------------------------------------------------------------
+        // ドラッグ＆ドロップ
+        // ------------------------------------------------------------------
+
+        private static void OnRowBeginDrag(int rowIndex, PointerEventData eventData)
+        {
+            if (StatMaster.levelSimulating || !Mod.CanUseMod()) return;
+            if (rowIndex < 0 || rowIndex >= dragRows.Count) return;
+
+            Machine machine = Machine.Active();
+            if (machine == null || machine.BuildingBlocks == null) return;
+
+            DragRowMeta grabbed = dragRows[rowIndex];
+            if (grabbed == null || grabbed.IsCoreBlock) return;
+
+            List<Guid> selectedGuids = BlockSelectionHelper.GetSelectedLogicalRepGuids();
+            HashSet<Guid> selectedGuidSet = new HashSet<Guid>(selectedGuids);
+            List<string> selectedFolders = BlockSelectionHelper.GetSelectedFolderIds();
+
+            bool grabbedIsSelected = grabbed.IsFolder
+                ? BlockSelectionHelper.IsFolderSelected(grabbed.FolderId)
+                : selectedGuidSet.Contains(grabbed.RepGuid);
+
+            List<OutlinerChildRef> rawItems = new List<OutlinerChildRef>();
+            if (grabbedIsSelected)
+            {
+                // 表示順を保って選択中アイテムを収集
+                for (int i = 0; i < dragRows.Count; i++)
+                {
+                    DragRowMeta m = dragRows[i];
+                    if (m == null || m.IsCoreBlock) continue;
+
+                    if (m.IsFolder && BlockSelectionHelper.IsFolderSelected(m.FolderId))
+                    {
+                        OutlinerChildRef fRef = new OutlinerChildRef();
+                        fRef.IsFolder = true;
+                        fRef.FolderId = m.FolderId;
+                        rawItems.Add(fRef);
+                    }
+                    else if (!m.IsFolder && selectedGuidSet.Contains(m.RepGuid))
+                    {
+                        OutlinerChildRef bRef = new OutlinerChildRef();
+                        bRef.IsFolder = false;
+                        bRef.BlockGuid = m.RepGuid;
+                        rawItems.Add(bRef);
+                    }
+                }
+
+                // 折りたたみ内など未表示の選択項目も補完
+                for (int i = 0; i < selectedFolders.Count; i++)
+                {
+                    OutlinerChildRef fRef = new OutlinerChildRef();
+                    fRef.IsFolder = true;
+                    fRef.FolderId = selectedFolders[i];
+                    rawItems.Add(fRef);
+                }
+                for (int i = 0; i < selectedGuids.Count; i++)
+                {
+                    OutlinerChildRef bRef = new OutlinerChildRef();
+                    bRef.IsFolder = false;
+                    bRef.BlockGuid = selectedGuids[i];
+                    rawItems.Add(bRef);
+                }
+            }
+            else
+            {
+                OutlinerChildRef single = new OutlinerChildRef();
+                single.IsFolder = grabbed.IsFolder;
+                single.FolderId = grabbed.FolderId;
+                single.BlockGuid = grabbed.RepGuid;
+                rawItems.Add(single);
+            }
+
+            List<OutlinerChildRef> effective = OutlinerState.FilterEffectiveHierarchyMoves(rawItems, machine.BuildingBlocks);
+            if (effective.Count == 0) return;
+
+            draggedItems.Clear();
+            draggedFolderIds.Clear();
+            draggedBlockGuids.Clear();
+            for (int i = 0; i < effective.Count; i++)
+            {
+                draggedItems.Add(effective[i]);
+                if (effective[i].IsFolder)
+                {
+                    draggedFolderIds.Add(effective[i].FolderId);
+                }
+                else
+                {
+                    draggedBlockGuids.Add(effective[i].BlockGuid);
+                }
+            }
+
+            isDragging = true;
+            lastDragEventData = eventData;
+            hasValidDrop = false;
+            dropIntoFolder = false;
+            DragDropHelper.SetDragging(true);
+
+            ApplyDraggedRowVisuals(true);
+            UpdateDropPreview(eventData);
+        }
+
+        private static void OnRowDrag(int rowIndex, PointerEventData eventData)
+        {
+            if (!isDragging) return;
+
+            lastDragEventData = eventData;
+            UpdateDropPreview(eventData);
+        }
+
+        private static void OnRowEndDrag(int rowIndex, PointerEventData eventData)
+        {
+            if (!isDragging) return;
+
+            UpdateDropPreview(eventData);
+
+            bool shouldMove = hasValidDrop;
+            string parentId = dropTargetParentId;
+            int targetIdx = dropTargetIndex;
+            bool expandFolder = dropIntoFolder;
+            List<OutlinerChildRef> itemsCopy = new List<OutlinerChildRef>(draggedItems);
+
+            CancelDrag();
+
+            if (!shouldMove || itemsCopy.Count == 0) return;
+
+            Machine machine = Machine.Active();
+            if (machine == null || machine.BuildingBlocks == null) return;
+
+            if (OutlinerState.MoveHierarchyItems(itemsCopy, parentId, targetIdx, expandFolder, machine.BuildingBlocks))
+            {
+                BlockOrderHelper.SyncMachineOrderToHierarchy();
+                RequestRebuild();
+                GroupListController.RequestRebuild();
+            }
+        }
+
+        private static void OnRowCancelDrag(int rowIndex)
+        {
+            CancelDrag();
+        }
+
+        private static void CancelDrag()
+        {
+            if (isDragging)
+            {
+                ApplyDraggedRowVisuals(false);
+            }
+
+            isDragging = false;
+            hasValidDrop = false;
+            dropIntoFolder = false;
+            dropTargetParentId = "";
+            dropTargetIndex = -1;
+            lastDragEventData = null;
+            draggedItems.Clear();
+            draggedFolderIds.Clear();
+            draggedBlockGuids.Clear();
+            DragDropHelper.SetDragging(false);
+            DragDropHelper.HideInsertLine(insertLineRect);
+        }
+
+        private static void ApplyDraggedRowVisuals(bool dimmed)
+        {
+            for (int i = 0; i < dragRows.Count; i++)
+            {
+                DragRowMeta m = dragRows[i];
+                if (m == null || m.RowObject == null) continue;
+
+                bool isTarget = false;
+                if (dimmed)
+                {
+                    isTarget = m.IsFolder
+                        ? draggedFolderIds.Contains(m.FolderId)
+                        : draggedBlockGuids.Contains(m.RepGuid);
+                }
+
+                DragDropHelper.SetRowDraggedVisual(m.RowObject, isTarget);
+            }
+        }
+
+        private static void UpdateDropPreview(PointerEventData eventData)
+        {
+            hasValidDrop = false;
+            dropIntoFolder = false;
+            dropTargetParentId = "";
+            dropTargetIndex = -1;
+
+            if (!isDragging || dragRows.Count == 0)
+            {
+                DragDropHelper.HideInsertLine(insertLineRect);
+                return;
+            }
+
+            float yFromTop;
+            if (!DragDropHelper.TryGetContentYFromTop(contentRect, eventData, out yFromTop))
+            {
+                DragDropHelper.HideInsertLine(insertLineRect);
+                return;
+            }
+
+            float spacing = ElementTemplates.RowSpacing;
+            float halfSpacing = spacing * 0.5f;
+
+            DragRowMeta hitRow = null;
+            for (int i = 0; i < dragRows.Count; i++)
+            {
+                DragRowMeta m = dragRows[i];
+                if (m == null) continue;
+
+                if (yFromTop <= m.BottomY + halfSpacing)
+                {
+                    hitRow = m;
+                    break;
+                }
+            }
+
+            string candidateParentId;
+            int candidateIndex;
+            bool candidateIntoFolder = false;
+            float lineY = 0f;
+            float lineIndent = 0f;
+
+            if (hitRow == null)
+            {
+                // 最下部余白：ルート末尾へ移動
+                DragRowMeta last = dragRows[dragRows.Count - 1];
+                candidateParentId = "";
+                candidateIndex = OutlinerState.CurrentData.GetOrCreateChildren("").Count;
+                lineY = last.BottomY + halfSpacing;
+                lineIndent = 0f;
+            }
+            else
+            {
+                float height = Mathf.Max(1f, hitRow.BottomY - hitRow.TopY);
+                float rel = Mathf.Clamp01((yFromTop - hitRow.TopY) / height);
+
+                if (hitRow.IsFolder)
+                {
+                    if (rel < 0.25f)
+                    {
+                        candidateParentId = hitRow.ParentFolderId;
+                        candidateIndex = hitRow.IndexInParent;
+                        lineY = hitRow.TopY - halfSpacing;
+                        lineIndent = hitRow.IndentX;
+                    }
+                    else if (rel <= 0.75f)
+                    {
+                        candidateParentId = hitRow.FolderId;
+                        candidateIndex = OutlinerState.CurrentData.GetOrCreateChildren(hitRow.FolderId).Count;
+                        candidateIntoFolder = true;
+                    }
+                    else if (hitRow.IsExpanded)
+                    {
+                        // 展開中フォルダの直下は先頭子として格納
+                        candidateParentId = hitRow.FolderId;
+                        candidateIndex = 0;
+                        lineY = hitRow.BottomY + halfSpacing;
+                        lineIndent = Mathf.Min((hitRow.Depth + 1) * INDENT_STEP_X, MAX_INDENT_X);
+                    }
+                    else
+                    {
+                        candidateParentId = hitRow.ParentFolderId;
+                        candidateIndex = hitRow.IndexInParent + 1;
+                        lineY = hitRow.BottomY + halfSpacing;
+                        lineIndent = hitRow.IndentX;
+                    }
+                }
+                else
+                {
+                    if (hitRow.IsCoreBlock && string.IsNullOrEmpty(hitRow.ParentFolderId) && rel < 0.5f)
+                    {
+                        // スタートブロックの上には入れず直下へ補正
+                        candidateParentId = "";
+                        candidateIndex = hitRow.IndexInParent + 1;
+                        lineY = hitRow.BottomY + halfSpacing;
+                        lineIndent = hitRow.IndentX;
+                    }
+                    else if (rel < 0.5f)
+                    {
+                        candidateParentId = hitRow.ParentFolderId;
+                        candidateIndex = hitRow.IndexInParent;
+                        lineY = hitRow.TopY - halfSpacing;
+                        lineIndent = hitRow.IndentX;
+                    }
+                    else
+                    {
+                        candidateParentId = hitRow.ParentFolderId;
+                        candidateIndex = hitRow.IndexInParent + 1;
+                        lineY = hitRow.BottomY + halfSpacing;
+                        lineIndent = hitRow.IndentX;
+                    }
+                }
+            }
+
+            if (!OutlinerState.CanDropIntoHierarchyParent(draggedFolderIds, candidateParentId))
+            {
+                DragDropHelper.HideInsertLine(insertLineRect);
+                return;
+            }
+
+            hasValidDrop = true;
+            dropIntoFolder = candidateIntoFolder;
+            dropTargetParentId = candidateParentId;
+            dropTargetIndex = candidateIndex;
+
+            if (candidateIntoFolder)
+            {
+                DragDropHelper.HideInsertLine(insertLineRect);
+            }
+            else
+            {
+                DragDropHelper.ShowInsertLine(insertLineRect, ElementTemplates.BlockMetrics, lineY, lineIndent);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 表示更新・ユーティリティ
+        // ------------------------------------------------------------------
 
         private static void UpdateRowVisuals()
         {
@@ -434,11 +859,16 @@ namespace OutlinerSpace
 
                 bool allHidden = (totalReps > 0 && hiddenReps == totalReps);
                 bool isExplicitSelected = BlockSelectionHelper.IsFolderSelected(view.FolderId);
+                bool isDropTarget = isDragging && hasValidDrop && dropIntoFolder && dropTargetParentId == view.FolderId;
 
                 if (view.BackgroundImage != null)
                 {
                     Color targetColor;
-                    if (isExplicitSelected || (visibleReps > 0 && selectedReps == visibleReps))
+                    if (isDropTarget)
+                    {
+                        targetColor = DragDropHelper.DropIntoHighlightColor;
+                    }
+                    else if (isExplicitSelected || (visibleReps > 0 && selectedReps == visibleReps))
                     {
                         targetColor = BlockSelectionHelper.SelectedRowColor;
                     }
@@ -621,6 +1051,7 @@ namespace OutlinerSpace
             folderRowViews.Clear();
             blockRowViews.Clear();
             selectableRows.Clear();
+            dragRows.Clear();
         }
     }
 }

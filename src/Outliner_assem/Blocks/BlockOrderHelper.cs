@@ -1,0 +1,395 @@
+using System;
+using System.Collections.Generic;
+using Modding;
+
+namespace OutlinerSpace
+{
+    public static class BlockOrderHelper
+    {
+        private class BlockSnapshot
+        {
+            public BlockBehaviour OriginalBlock;
+            public Guid Guid;
+            public int BlockId;
+            public string Name;
+            public BlockInfo Info;
+            public BlockSkinLoader.SkinPack.Skin SavedSkin;
+            public bool WasHidden;
+        }
+
+        /// <summary>
+        /// 階層ツリーの並び順に合わせて、マシン本体の BuildingBlocks 設置順を差分組み替えする
+        /// </summary>
+        public static bool SyncMachineOrderToHierarchy()
+        {
+            if (StatMaster.levelSimulating) return false;
+            if (!Mod.CanUseMod()) return false;
+
+            Machine machine = Machine.Active();
+            if (machine == null || machine.BuildingBlocks == null) return false;
+
+            List<BlockBehaviour> rawCurrent = machine.BuildingBlocks;
+            if (rawCurrent.Count <= 1) return false;
+
+            List<BlockBehaviour> currentBlocks = new List<BlockBehaviour>();
+            Dictionary<BlockBehaviour, int> currentIndexMap = new Dictionary<BlockBehaviour, int>();
+            for (int i = 0; i < rawCurrent.Count; i++)
+            {
+                BlockBehaviour bb = rawCurrent[i];
+                if (bb == null || currentIndexMap.ContainsKey(bb)) continue;
+
+                currentIndexMap.Add(bb, currentBlocks.Count);
+                currentBlocks.Add(bb);
+            }
+
+            if (currentBlocks.Count <= 1) return false;
+
+            // 階層ツリー（折りたたみ含む）から目標の物理ブロック順を構築
+            List<BlockBehaviour> desiredBlocks = BuildDesiredPhysicalOrder(currentBlocks, currentIndexMap);
+            if (desiredBlocks.Count != currentBlocks.Count) return false;
+
+            int firstDiff = FindFirstDiffIndex(currentBlocks, desiredBlocks);
+            if (firstDiff < 0) return false;
+
+            // 削除前にスナップショットを全件取得（1件でも失敗したら中断してブロック消失を防ぐ）
+            List<BlockSnapshot> snapshots = new List<BlockSnapshot>();
+            HashSet<Guid> hiddenGuids = new HashSet<Guid>();
+
+            for (int i = firstDiff; i < desiredBlocks.Count; i++)
+            {
+                BlockBehaviour bb = desiredBlocks[i];
+                if (bb == null || bb.BlockID == 0) continue;
+
+                BlockInfo info = BlockInfo.FromBlockBehaviour(bb);
+                if (info == null)
+                {
+                    ModConsole.Log("Outliner : BlockInfo 取得失敗のため設置順変更を中断しました。");
+                    return false;
+                }
+
+                BlockSnapshot snap = new BlockSnapshot();
+                snap.OriginalBlock = bb;
+                snap.Guid = (info.Guid != Guid.Empty) ? info.Guid : bb.Guid;
+                snap.BlockId = bb.BlockID;
+                snap.Name = (bb.name != null) ? bb.name : "";
+                snap.Info = info;
+                snap.SavedSkin = (bb.VisualController != null) ? bb.VisualController.selectedSkin : null;
+                snap.WasHidden = BlockVisibilityHelper.IsHidden(bb);
+                snapshots.Add(snap);
+
+                if (snap.WasHidden && snap.Guid != Guid.Empty)
+                {
+                    hiddenGuids.Add(snap.Guid);
+                }
+            }
+
+            if (snapshots.Count == 0) return false;
+
+            // 組み替え前の選択 Guid を退避
+            List<Guid> prevSelectedGuids = CaptureSelectedGuids();
+
+            // 選択解除してから古いブロックを削除
+            if (AdvancedBlockEditor.Instance != null && AdvancedBlockEditor.Instance.selectionController != null)
+            {
+                AdvancedBlockEditor.Instance.selectionController.DeselectAll(addToUndo: false);
+            }
+
+            for (int i = 0; i < snapshots.Count; i++)
+            {
+                if (snapshots[i].WasHidden)
+                {
+                    BlockVisibilityHelper.ForgetBlockRecord(snapshots[i].OriginalBlock);
+                }
+            }
+
+            // サーフェスの参照切れを防ぐため Surface(73) → Edge(72) → Node(71) → その他の順で削除
+            RemoveSnapshotsByBlockId(machine, snapshots, 73);
+            RemoveSnapshotsByBlockId(machine, snapshots, 72);
+            RemoveSnapshotsByBlockId(machine, snapshots, 71);
+            RemoveOtherSnapshots(machine, snapshots);
+
+            // isLoadingInfo = true で目標順（Node → Edge → Surface）に再設置
+            List<BlockBehaviour> recreatedBlocks = new List<BlockBehaviour>();
+            List<BlockBehaviour> recreatedToHide = new List<BlockBehaviour>();
+
+            bool prevLoadingState = machine.isLoadingInfo;
+            try
+            {
+                machine.isLoadingInfo = true;
+
+                for (int i = 0; i < snapshots.Count; i++)
+                {
+                    BlockSnapshot snap = snapshots[i];
+
+                    // 万一すでに残っている同一 Guid があれば重複設置しない
+                    BlockBehaviour alreadyExists;
+                    if (snap.Guid != Guid.Empty && machine.GetBlock(snap.Guid, out alreadyExists) && alreadyExists != null)
+                    {
+                        continue;
+                    }
+
+                    BlockBehaviour recreated;
+                    bool ok = machine.AddBlock(snap.Info, out recreated);
+                    if (!ok || recreated == null)
+                    {
+                        ModConsole.Log("Outliner : 再設置に失敗 / ID=" + snap.BlockId + " Name=" + snap.Name);
+                        continue;
+                    }
+
+                    if (recreated.VisualController != null)
+                    {
+                        recreated.VisualController.PlaceFromBlockInfo(snap.Info);
+                        if (recreated.VisualController.selectedSkin == null)
+                        {
+                            if (snap.SavedSkin != null)
+                            {
+                                recreated.VisualController.selectedSkin = snap.SavedSkin;
+                            }
+                            else
+                            {
+                                recreated.VisualController.PlaceFromBlock(recreated);
+                            }
+                        }
+                    }
+
+                    recreatedBlocks.Add(recreated);
+                    if (snap.WasHidden || (recreated.Guid != Guid.Empty && hiddenGuids.Contains(recreated.Guid)))
+                    {
+                        recreatedToHide.Add(recreated);
+                    }
+                }
+            }
+            finally
+            {
+                machine.isLoadingInfo = prevLoadingState;
+            }
+
+            // 元々非表示だったブロックを再度非表示化
+            if (recreatedToHide.Count > 0)
+            {
+                BlockVisibilityHelper.HideRecreatedBlocks(recreatedToHide);
+            }
+
+            // 選択状態を新しいブロック参照で復元
+            RestoreSelectionByGuids(machine, prevSelectedGuids);
+
+            return recreatedBlocks.Count > 0;
+        }
+
+        private static List<BlockBehaviour> BuildDesiredPhysicalOrder(
+            List<BlockBehaviour> currentBlocks,
+            Dictionary<BlockBehaviour, int> currentIndexMap)
+        {
+            List<List<BlockBehaviour>> flatEntries = OutlinerState.BuildFlattenedHierarchyEntries(currentBlocks);
+            List<BlockBehaviour> desired = new List<BlockBehaviour>();
+            HashSet<BlockBehaviour> added = new HashSet<BlockBehaviour>();
+
+            for (int i = 0; i < flatEntries.Count; i++)
+            {
+                List<BlockBehaviour> entry = flatEntries[i];
+                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
+
+                BuildSurface surface = entry[0] as BuildSurface;
+                if (surface != null)
+                {
+                    List<BlockBehaviour> nodes = new List<BlockBehaviour>();
+                    List<BlockBehaviour> edges = new List<BlockBehaviour>();
+                    List<BlockBehaviour> others = new List<BlockBehaviour>();
+
+                    for (int j = 1; j < entry.Count; j++)
+                    {
+                        BlockBehaviour part = entry[j];
+                        if (part == null || part == surface) continue;
+
+                        if (part.BlockID == 71)
+                        {
+                            nodes.Add(part);
+                        }
+                        else if (part.BlockID == 72)
+                        {
+                            edges.Add(part);
+                        }
+                        else
+                        {
+                            others.Add(part);
+                        }
+                    }
+
+                    SortByOriginalIndex(nodes, currentIndexMap);
+                    SortByOriginalIndex(edges, currentIndexMap);
+                    SortByOriginalIndex(others, currentIndexMap);
+
+                    AppendUnique(nodes, desired, added);
+                    AppendUnique(edges, desired, added);
+                    AppendUnique(others, desired, added);
+
+                    if (!added.Contains(surface))
+                    {
+                        added.Add(surface);
+                        desired.Add(surface);
+                    }
+                }
+                else
+                {
+                    AppendUnique(entry, desired, added);
+                }
+            }
+
+            // 取りこぼし防止：ツリーに未収録のブロックがあれば元順で末尾補完
+            for (int i = 0; i < currentBlocks.Count; i++)
+            {
+                BlockBehaviour bb = currentBlocks[i];
+                if (bb != null && !added.Contains(bb))
+                {
+                    added.Add(bb);
+                    desired.Add(bb);
+                }
+            }
+
+            return desired;
+        }
+
+        private static int FindFirstDiffIndex(List<BlockBehaviour> a, List<BlockBehaviour> b)
+        {
+            int count = (a.Count < b.Count) ? a.Count : b.Count;
+            for (int i = 0; i < count; i++)
+            {
+                if (a[i] != b[i])
+                {
+                    return i;
+                }
+            }
+            return (a.Count != b.Count) ? count : -1;
+        }
+
+        private static void SortByOriginalIndex(
+            List<BlockBehaviour> list,
+            Dictionary<BlockBehaviour, int> indexMap)
+        {
+            for (int i = 1; i < list.Count; i++)
+            {
+                BlockBehaviour key = list[i];
+                int keyIdx = GetIndexOrMax(key, indexMap);
+                int j = i - 1;
+                while (j >= 0 && GetIndexOrMax(list[j], indexMap) > keyIdx)
+                {
+                    list[j + 1] = list[j];
+                    j--;
+                }
+                list[j + 1] = key;
+            }
+        }
+
+        private static int GetIndexOrMax(BlockBehaviour bb, Dictionary<BlockBehaviour, int> indexMap)
+        {
+            int idx;
+            if (bb != null && indexMap.TryGetValue(bb, out idx))
+            {
+                return idx;
+            }
+            return int.MaxValue;
+        }
+
+        private static void AppendUnique(
+            List<BlockBehaviour> source,
+            List<BlockBehaviour> destination,
+            HashSet<BlockBehaviour> added)
+        {
+            for (int i = 0; i < source.Count; i++)
+            {
+                BlockBehaviour bb = source[i];
+                if (bb != null && !added.Contains(bb))
+                {
+                    added.Add(bb);
+                    destination.Add(bb);
+                }
+            }
+        }
+
+        private static void RemoveSnapshotsByBlockId(
+            Machine machine,
+            List<BlockSnapshot> snapshots,
+            int blockId)
+        {
+            for (int i = snapshots.Count - 1; i >= 0; i--)
+            {
+                BlockSnapshot snap = snapshots[i];
+                if (snap.BlockId == blockId)
+                {
+                    RemoveSnapshotBlock(machine, snap);
+                }
+            }
+        }
+
+        private static void RemoveOtherSnapshots(
+            Machine machine,
+            List<BlockSnapshot> snapshots)
+        {
+            for (int i = snapshots.Count - 1; i >= 0; i--)
+            {
+                BlockSnapshot snap = snapshots[i];
+                if (snap.BlockId != 71 && snap.BlockId != 72 && snap.BlockId != 73)
+                {
+                    RemoveSnapshotBlock(machine, snap);
+                }
+            }
+        }
+
+        private static void RemoveSnapshotBlock(Machine machine, BlockSnapshot snap)
+        {
+            BlockBehaviour target = null;
+            if (snap.Guid != Guid.Empty)
+            {
+                machine.GetBlock(snap.Guid, out target);
+            }
+            if (target == null)
+            {
+                target = snap.OriginalBlock;
+            }
+            if (target != null)
+            {
+                machine.RemoveBlock(target);
+            }
+        }
+
+        private static List<Guid> CaptureSelectedGuids()
+        {
+            List<Guid> guids = new List<Guid>();
+            List<BlockBehaviour> current = BlockSelectionHelper.GetCurrentSelection();
+            if (current == null) return guids;
+
+            for (int i = 0; i < current.Count; i++)
+            {
+                BlockBehaviour bb = current[i];
+                if (bb == null || bb.Guid == Guid.Empty) continue;
+                if (BlockVisibilityHelper.IsHidden(bb)) continue;
+
+                if (!guids.Contains(bb.Guid))
+                {
+                    guids.Add(bb.Guid);
+                }
+            }
+            return guids;
+        }
+
+        private static void RestoreSelectionByGuids(Machine machine, List<Guid> selectedGuids)
+        {
+            if (selectedGuids == null || selectedGuids.Count == 0) return;
+
+            List<BlockBehaviour> targets = new List<BlockBehaviour>();
+            for (int i = 0; i < selectedGuids.Count; i++)
+            {
+                BlockBehaviour bb;
+                if (machine.GetBlock(selectedGuids[i], out bb) && bb != null && !BlockVisibilityHelper.IsHidden(bb))
+                {
+                    targets.Add(bb);
+                }
+            }
+
+            if (targets.Count > 0)
+            {
+                BlockSelectionHelper.SelectBlocks(targets);
+            }
+        }
+    }
+}

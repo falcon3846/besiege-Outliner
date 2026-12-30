@@ -103,8 +103,10 @@ namespace OutlinerSpace
 
             if (created != null)
             {
+                BlockOrderHelper.SyncMachineOrderToHierarchy();
                 BlockSelectionHelper.SelectCreatedFolder(created.Id);
                 ListController.RequestRebuild();
+                GroupListController.RequestRebuild();
             }
         }
 

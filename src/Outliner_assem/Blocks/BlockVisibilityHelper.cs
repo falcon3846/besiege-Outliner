@@ -146,6 +146,43 @@ namespace OutlinerSpace
         }
 
         /// <summary>
+        /// 削除・再設置直前の古い BlockBehaviour 参照を非表示辞書から外す
+        /// </summary>
+        public static void ForgetBlockRecord(BlockBehaviour bb)
+        {
+            if (bb == null) return;
+            if (hiddenBlocks.Remove(bb))
+            {
+                visibilityVersion++;
+            }
+        }
+
+        /// <summary>
+        /// 再設置された新しい BlockBehaviour 群のうち、元々非表示だったものを再度非表示にする
+        /// </summary>
+        public static void HideRecreatedBlocks(List<BlockBehaviour> blocksToHide)
+        {
+            if (StatMaster.levelSimulating) return;
+            if (blocksToHide == null || blocksToHide.Count == 0) return;
+
+            bool changed = false;
+            for (int i = 0; i < blocksToHide.Count; i++)
+            {
+                BlockBehaviour bb = blocksToHide[i];
+                if (bb != null && HideBlockInternal(bb))
+                {
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                visibilityVersion++;
+                StripHiddenFromSelection();
+            }
+        }
+
+        /// <summary>
         /// ボックス選択などで非表示ブロックが選択リストに混入した場合、即座に除外する
         /// </summary>
         public static void StripHiddenFromSelection()
