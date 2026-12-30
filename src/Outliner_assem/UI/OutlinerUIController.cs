@@ -173,6 +173,8 @@ namespace OutlinerSpace
             RegisterSpriteSafe("EyeIcon", "eye-icon");
             RegisterSpriteSafe("Eye2Icon", "eye2-icon");
             RegisterSpriteSafe("ArrowDIcon", "arrowD-icon");
+            RegisterSpriteSafe("BlockIcon", "block-icon");
+            RegisterSpriteSafe("FileIcon", "file-icon");
             // アイコンが増えたらここに行を足していく
             // RegisterSpriteSafe("FolderIcon", "folder-icon");
         }

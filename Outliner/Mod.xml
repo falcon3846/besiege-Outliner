@@ -128,6 +128,8 @@ A newly created mod. <!-- FIX: Insert a short description here. -->
         <Texture name="eye-icon" path="icons/eye.png" />
 		<Texture name="eye2-icon" path="icons/eye2.png" />
 		<Texture name="arrowD-icon" path="icons/arrowD.png" />
+		<Texture name="block-icon" path="icons/block.png" />
+		<Texture name="file-icon" path="icons/file.png" />
 	</Resources>
 
 
