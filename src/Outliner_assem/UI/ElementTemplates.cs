@@ -24,6 +24,7 @@ namespace OutlinerSpace
         private const string CONTAINER_ROOT_PATH = "ContainerTab";
         private const string BLOCK_TEMPLATE_NAME = "ElementBlock";
         private const string FILE_TEMPLATE_NAME = "ElementFile";
+        private const string PANEL_TEMPLATE_NAME = "Panel";
 
         private const float FALLBACK_ROW_HEIGHT = 30f;
         private const float FALLBACK_ROW_SPACING = 2f;
@@ -43,6 +44,7 @@ namespace OutlinerSpace
         private static GameObject containerTabObject;
         private static GameObject blockTemplate;
         private static GameObject fileTemplate;
+        private static GameObject panelTemplate;
 
         private static RowMetrics blockMetrics;
         private static RowMetrics fileMetrics;
@@ -94,9 +96,11 @@ namespace OutlinerSpace
 
             Transform blockT = FindTemplate(containerT, BLOCK_TEMPLATE_NAME);
             Transform fileT = FindTemplate(containerT, FILE_TEMPLATE_NAME);
+            Transform panelT = FindTemplate(containerT, PANEL_TEMPLATE_NAME);
 
             blockTemplate = (blockT != null) ? blockT.gameObject : null;
             fileTemplate = (fileT != null) ? fileT.gameObject : null;
+            panelTemplate = (panelT != null) ? panelT.gameObject : null;
 
             if (blockTemplate == null)
             {
@@ -113,6 +117,7 @@ namespace OutlinerSpace
             // テンプレート本体と ContainerTab を非表示にして複製元として保持する
             if (blockTemplate != null) blockTemplate.SetActive(false);
             if (fileTemplate != null) fileTemplate.SetActive(false);
+            if (panelTemplate != null) panelTemplate.SetActive(false);
             containerTabObject.SetActive(false);
         }
 
@@ -121,6 +126,7 @@ namespace OutlinerSpace
             containerTabObject = null;
             blockTemplate = null;
             fileTemplate = null;
+            panelTemplate = null;
             blockMetrics = CreateDefaultMetrics();
             fileMetrics = CreateDefaultMetrics();
             rowSpacing = FALLBACK_ROW_SPACING;
@@ -160,6 +166,38 @@ namespace OutlinerSpace
         public static GameObject InstantiateFileRow(Transform parent, string rowName)
         {
             return InstantiateTemplate(fileTemplate, parent, rowName);
+        }
+
+        public static GameObject InstantiateScrollBackdrop(Transform parent, string objName)
+        {
+            if (panelTemplate == null || parent == null) return null;
+
+            GameObject obj = (GameObject)UnityEngine.Object.Instantiate(panelTemplate);
+            obj.name = objName;
+            obj.transform.SetParent(parent, false);
+            obj.transform.SetAsFirstSibling();
+            obj.SetActive(true);
+
+            // Content のサイズ変化に自動で追従させる
+            RectTransform rt = obj.GetComponent<RectTransform>();
+            if (rt != null)
+            {
+                rt.anchorMin = Vector2.zero;
+                rt.anchorMax = Vector2.one;
+                rt.pivot = new Vector2(0.5f, 0.5f);
+                rt.offsetMin = Vector2.zero;
+                rt.offsetMax = Vector2.zero;
+                rt.localPosition = new Vector3(rt.localPosition.x, rt.localPosition.y, 0f);
+                rt.localScale = Vector3.one;
+            }
+
+            Image img = obj.GetComponent<Image>();
+            if (img != null)
+            {
+                img.raycastTarget = true;
+            }
+
+            return obj;
         }
 
         public static void ApplyRowRect(RectTransform rt, RowMetrics m, float topY, float indentX)

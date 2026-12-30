@@ -60,9 +60,11 @@ namespace OutlinerSpace
 
         public static void ClearUI()
         {
+            CameraHelper.Clear();
             BlockVisibilityHelper.ClearHiddenRecords();
             WarningOffsetController.Clear();
             RenameWindowController.ClearUI();
+            HierarchyActionController.ClearUI();
             GroupActionController.ClearUI();
             TabController.ClearUI();
             ListController.ClearUI();
@@ -205,6 +207,7 @@ namespace OutlinerSpace
             BindMainPanelControls(projectRoot);
             WarningOffsetController.BindUI(projectRoot);
             RenameWindowController.BindUI(projectRoot);
+            HierarchyActionController.BindUI(projectRoot);
             GroupActionController.BindUI(projectRoot);
             TabController.BindUI(projectRoot);
             ListController.BindUI(projectRoot);

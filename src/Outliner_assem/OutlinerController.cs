@@ -13,9 +13,12 @@ namespace OutlinerSpace
 
             if (!isEditing)
             {
+                CameraHelper.Unlock();
                 RenameWindowController.Close();
                 return;
             }
+
+            CameraHelper.Tick();
 
             if (Mod.CanUseMod())
             {

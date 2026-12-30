@@ -19,11 +19,24 @@ namespace OutlinerSpace
         private const string VIEWPORT_REL_PATH = "Viewport";
         private const string CONTENT_REL_PATH = "Viewport/Content";
         private const float BOTTOM_PADDING = 6f;
+        private const float INDENT_STEP_X = 16f;
+        private const float MAX_INDENT_X = 96f;
+        private const float PARTIAL_SELECT_BLEND = 0.45f;
         public const float HIDDEN_TEXT_ALPHA = 0.45f;
 
-        private class RowView
+        private class FolderRowView
         {
-            public GameObject RowObject;
+            public string FolderId;
+            public Image BackgroundImage;
+            public Color NormalColor;
+            public Text LabelText;
+            public Color NormalTextColor;
+            public HideButtonRefs HideButton;
+            public List<List<BlockBehaviour>> DescendantEntries;
+        }
+
+        private class BlockRowView
+        {
             public Image BackgroundImage;
             public Color NormalColor;
             public Text LabelText;
@@ -35,10 +48,15 @@ namespace OutlinerSpace
         private static RectTransform scrollViewRect;
         private static RectTransform viewportRect;
         private static RectTransform contentRect;
+        private static GameObject scrollBackdrop;
 
-        private static readonly List<RowView> activeRows = new List<RowView>();
-        private static readonly List<List<BlockBehaviour>> activeRowEntries = new List<List<BlockBehaviour>>();
+        private static readonly List<GameObject> activeRows = new List<GameObject>();
+        private static readonly List<FolderRowView> folderRowViews = new List<FolderRowView>();
+        private static readonly List<BlockRowView> blockRowViews = new List<BlockRowView>();
+        private static readonly List<HierarchySelectableRow> selectableRows = new List<HierarchySelectableRow>();
+
         private static int lastStructureSignature = 0;
+        private static int lastDataVersion = -1;
         private static bool forceRebuild = true;
 
         public static void BindUI(Transform projectRoot)
@@ -72,6 +90,7 @@ namespace OutlinerSpace
 
             contentRect.pivot = new Vector2(contentRect.pivot.x, 1f);
             ElementTemplates.DestroyAllChildren(contentRect);
+            scrollBackdrop = ElementTemplates.InstantiateScrollBackdrop(contentRect, "ScrollBackdrop");
 
             forceRebuild = true;
             RefreshIfNeeded();
@@ -80,10 +99,17 @@ namespace OutlinerSpace
         public static void ClearUI()
         {
             DestroyActiveRows();
+            if (scrollBackdrop != null)
+            {
+                scrollBackdrop.SetActive(false);
+                UnityEngine.Object.Destroy(scrollBackdrop);
+                scrollBackdrop = null;
+            }
             scrollViewRect = null;
             viewportRect = null;
             contentRect = null;
             lastStructureSignature = 0;
+            lastDataVersion = -1;
             forceRebuild = true;
         }
 
@@ -110,13 +136,15 @@ namespace OutlinerSpace
 
             List<BlockBehaviour> blocks = machine.BuildingBlocks;
             int signature = ComputeStructureSignature(blocks);
+            int version = OutlinerState.DataVersion;
 
-            if (!forceRebuild && signature == lastStructureSignature)
+            if (!forceRebuild && signature == lastStructureSignature && version == lastDataVersion)
             {
                 return;
             }
 
             lastStructureSignature = signature;
+            lastDataVersion = version;
             forceRebuild = false;
             RebuildHierarchyList(blocks);
         }
@@ -125,81 +153,192 @@ namespace OutlinerSpace
         {
             DestroyActiveRows();
 
-            List<List<BlockBehaviour>> entries = BlockSelectionHelper.BuildLogicalEntries(allBlocks);
-            RowMetrics metrics = ElementTemplates.BlockMetrics;
-            float rowStep = metrics.Height + ElementTemplates.RowSpacing;
+            List<ResolvedHierarchyRow> rows = OutlinerState.BuildResolvedHierarchy(allBlocks);
+            RowMetrics fileMetrics = ElementTemplates.FileMetrics;
+            RowMetrics blockMetrics = ElementTemplates.BlockMetrics;
+            float spacing = ElementTemplates.RowSpacing;
             float cursorY = ElementTemplates.TopPadding;
 
-            for (int i = 0; i < entries.Count; i++)
+            for (int i = 0; i < rows.Count; i++)
             {
-                List<BlockBehaviour> group = entries[i];
-                if (group == null || group.Count == 0 || group[0] == null) continue;
+                ResolvedHierarchyRow row = rows[i];
+                if (row == null) continue;
 
-                BlockBehaviour rep = group[0];
-                int rowIndex = activeRowEntries.Count;
-                string displayName = FormatBlockLabel(rowIndex + 1, rep, group.Count);
+                float indentX = Mathf.Min(row.Depth * INDENT_STEP_X, MAX_INDENT_X);
 
-                GameObject rowObj = ElementTemplates.InstantiateBlockRow(
-                    contentRect,
-                    "HierarchyRow_" + (rowIndex + 1)
-                );
-                if (rowObj == null) continue;
-
-                ElementTemplates.ApplyRowRect(
-                    rowObj.GetComponent<RectTransform>(),
-                    metrics,
-                    cursorY,
-                    0f
-                );
-                cursorY += rowStep;
-
-                Text labelText = ElementTemplates.FindRowText(rowObj.transform);
-                Color normalTextColor = Color.white;
-                if (labelText != null)
+                if (row.IsFolder)
                 {
-                    labelText.text = displayName;
-                    normalTextColor = labelText.color;
-                }
+                    if (row.Folder == null || !ElementTemplates.HasFileTemplate) continue;
 
-                Image bgImage = rowObj.GetComponent<Image>();
-                Color normalColor = (bgImage != null) ? bgImage.color : Color.clear;
+                    OutlinerFolderData folder = row.Folder;
+                    GameObject folderObj = ElementTemplates.InstantiateFileRow(
+                        contentRect,
+                        "HierarchyFolder_" + (i + 1)
+                    );
+                    if (folderObj == null) continue;
 
-                int capturedIndex = rowIndex;
-                AttachRowClick(rowObj, bgImage, delegate
-                {
-                    BlockSelectionHelper.HandleHierarchyClick(capturedIndex, activeRowEntries);
-                });
-                BindChildButtonClick(rowObj.transform, "BlockButton", delegate
-                {
-                    BlockSelectionHelper.HandleHierarchyClick(capturedIndex, activeRowEntries);
-                });
+                    ElementTemplates.ApplyRowRect(
+                        folderObj.GetComponent<RectTransform>(),
+                        fileMetrics,
+                        cursorY,
+                        indentX
+                    );
+                    cursorY += fileMetrics.Height + spacing;
 
-                HideButtonRefs hideBtn = FindHideButton(rowObj.transform);
-                if (hideBtn.Button != null)
-                {
-                    Navigation nav = new Navigation();
-                    nav.mode = Navigation.Mode.None;
-                    hideBtn.Button.navigation = nav;
-
-                    List<BlockBehaviour> capturedGroup = group;
-                    hideBtn.Button.onClick.AddListener(delegate
+                    Text folderText = ElementTemplates.FindRowText(folderObj.transform);
+                    Color normalTextColor = Color.black;
+                    if (folderText != null)
                     {
-                        bool nextHide = !BlockVisibilityHelper.IsEntryHidden(capturedGroup);
-                        BlockVisibilityHelper.SetEntryHidden(capturedGroup, nextHide);
-                    });
-                }
-                ApplyHideIcons(hideBtn, BlockVisibilityHelper.IsEntryHidden(group));
+                        folderText.text = folder.Name + " (" + row.DescendantEntries.Count + ")";
+                        normalTextColor = folderText.color;
+                    }
 
-                RowView view = new RowView();
-                view.RowObject = rowObj;
-                view.BackgroundImage = bgImage;
-                view.NormalColor = normalColor;
-                view.LabelText = labelText;
-                view.NormalTextColor = normalTextColor;
-                view.HideButton = hideBtn;
-                view.Group = group;
-                activeRows.Add(view);
-                activeRowEntries.Add(group);
+                    Image folderBg = folderObj.GetComponent<Image>();
+                    Color normalColor = (folderBg != null) ? folderBg.color : Color.clear;
+
+                    int rowIndex = selectableRows.Count;
+                    HierarchySelectableRow selRow = new HierarchySelectableRow();
+                    selRow.IsFolder = true;
+                    selRow.FolderId = folder.Id;
+                    selRow.MemberEntries = row.DescendantEntries;
+                    selectableRows.Add(selRow);
+
+                    int capturedIndex = rowIndex;
+                    AttachRowClick(folderObj, folderBg, delegate
+                    {
+                        BlockSelectionHelper.HandleHierarchyListClick(capturedIndex, selectableRows);
+                    });
+
+                    HideButtonRefs hideBtn = FindHideButton(folderObj.transform);
+                    if (hideBtn.Button != null)
+                    {
+                        Navigation nav = new Navigation();
+                        nav.mode = Navigation.Mode.None;
+                        hideBtn.Button.navigation = nav;
+
+                        List<List<BlockBehaviour>> capturedDescendants = row.DescendantEntries;
+                        hideBtn.Button.onClick.AddListener(delegate
+                        {
+                            bool nextHide = !AreAllEntriesHidden(capturedDescendants);
+                            BlockVisibilityHelper.SetGroupHidden(capturedDescendants, nextHide);
+                        });
+                    }
+                    ApplyHideIcons(hideBtn, AreAllEntriesHidden(row.DescendantEntries));
+
+                    Transform expandBtnT = ElementTemplates.FindExpandButton(folderObj.transform);
+                    if (expandBtnT != null)
+                    {
+                        RectTransform iconRect = ElementTemplates.FindButtonIconRect(expandBtnT);
+                        if (iconRect != null)
+                        {
+                            float angleZ = folder.IsExpanded ? 0f : UIController.COLLAPSED_ICON_ANGLE_Z;
+                            iconRect.localEulerAngles = new Vector3(0f, 0f, angleZ);
+                        }
+
+                        Button expandBtn = expandBtnT.GetComponent<Button>();
+                        if (expandBtn != null)
+                        {
+                            Navigation nav = new Navigation();
+                            nav.mode = Navigation.Mode.None;
+                            expandBtn.navigation = nav;
+
+                            OutlinerFolderData capturedFolder = folder;
+                            expandBtn.onClick.AddListener(delegate
+                            {
+                                capturedFolder.IsExpanded = !capturedFolder.IsExpanded;
+                                RequestRebuild();
+                            });
+                        }
+                    }
+
+                    FolderRowView folderView = new FolderRowView();
+                    folderView.FolderId = folder.Id;
+                    folderView.BackgroundImage = folderBg;
+                    folderView.NormalColor = normalColor;
+                    folderView.LabelText = folderText;
+                    folderView.NormalTextColor = normalTextColor;
+                    folderView.HideButton = hideBtn;
+                    folderView.DescendantEntries = row.DescendantEntries;
+                    folderRowViews.Add(folderView);
+
+                    activeRows.Add(folderObj);
+                }
+                else
+                {
+                    List<BlockBehaviour> entry = row.BlockEntry;
+                    if (entry == null || entry.Count == 0 || entry[0] == null) continue;
+
+                    BlockBehaviour rep = entry[0];
+                    GameObject blockObj = ElementTemplates.InstantiateBlockRow(
+                        contentRect,
+                        "HierarchyRow_" + (i + 1)
+                    );
+                    if (blockObj == null) continue;
+
+                    ElementTemplates.ApplyRowRect(
+                        blockObj.GetComponent<RectTransform>(),
+                        blockMetrics,
+                        cursorY,
+                        indentX
+                    );
+                    cursorY += blockMetrics.Height + spacing;
+
+                    Text labelText = ElementTemplates.FindRowText(blockObj.transform);
+                    Color normalTextColor = Color.white;
+                    if (labelText != null)
+                    {
+                        labelText.text = FormatBlockLabel(row.PlacementIndex, rep, entry.Count);
+                        normalTextColor = labelText.color;
+                    }
+
+                    Image bgImage = blockObj.GetComponent<Image>();
+                    Color normalColor = (bgImage != null) ? bgImage.color : Color.clear;
+
+                    int rowIndex = selectableRows.Count;
+                    HierarchySelectableRow selRow = new HierarchySelectableRow();
+                    selRow.IsFolder = false;
+                    selRow.RepGuid = rep.Guid;
+                    selRow.Blocks = entry;
+                    selectableRows.Add(selRow);
+
+                    int capturedIndex = rowIndex;
+                    BlockBehaviour capturedRep = rep;
+                    AttachRowClick(blockObj, bgImage, delegate
+                    {
+                        BlockSelectionHelper.HandleHierarchyListClick(capturedIndex, selectableRows);
+                    });
+                    BindChildButtonClick(blockObj.transform, "BlockButton", delegate
+                    {
+                        CameraHelper.FocusBlock(capturedRep);
+                    });
+
+                    HideButtonRefs hideBtn = FindHideButton(blockObj.transform);
+                    if (hideBtn.Button != null)
+                    {
+                        Navigation nav = new Navigation();
+                        nav.mode = Navigation.Mode.None;
+                        hideBtn.Button.navigation = nav;
+
+                        List<BlockBehaviour> capturedEntry = entry;
+                        hideBtn.Button.onClick.AddListener(delegate
+                        {
+                            bool nextHide = !BlockVisibilityHelper.IsEntryHidden(capturedEntry);
+                            BlockVisibilityHelper.SetEntryHidden(capturedEntry, nextHide);
+                        });
+                    }
+                    ApplyHideIcons(hideBtn, BlockVisibilityHelper.IsEntryHidden(entry));
+
+                    BlockRowView blockView = new BlockRowView();
+                    blockView.BackgroundImage = bgImage;
+                    blockView.NormalColor = normalColor;
+                    blockView.LabelText = labelText;
+                    blockView.NormalTextColor = normalTextColor;
+                    blockView.HideButton = hideBtn;
+                    blockView.Group = entry;
+                    blockRowViews.Add(blockView);
+
+                    activeRows.Add(blockObj);
+                }
             }
 
             float minHeight = ElementTemplates.GetMinContentHeight(viewportRect, scrollViewRect);
@@ -207,18 +346,23 @@ namespace OutlinerSpace
             float finalHeight = (neededHeight > minHeight) ? neededHeight : minHeight;
             contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, finalHeight);
 
+            if (scrollBackdrop != null)
+            {
+                scrollBackdrop.transform.SetAsFirstSibling();
+            }
+
             UpdateRowVisuals();
         }
 
         private static void UpdateRowVisuals()
         {
-            if (activeRows.Count == 0) return;
+            if (folderRowViews.Count == 0 && blockRowViews.Count == 0) return;
 
             HashSet<BlockBehaviour> selectedSet = BlockSelectionHelper.BuildSelectedSet();
 
-            for (int i = 0; i < activeRows.Count; i++)
+            for (int i = 0; i < blockRowViews.Count; i++)
             {
-                RowView view = activeRows[i];
+                BlockRowView view = blockRowViews[i];
                 if (view == null || view.Group == null || view.Group.Count == 0) continue;
 
                 BlockBehaviour rep = view.Group[0];
@@ -253,6 +397,98 @@ namespace OutlinerSpace
 
                 ApplyHideIcons(view.HideButton, isHidden);
             }
+
+            for (int i = 0; i < folderRowViews.Count; i++)
+            {
+                FolderRowView view = folderRowViews[i];
+                if (view == null || view.DescendantEntries == null) continue;
+
+                int totalReps = 0;
+                int visibleReps = 0;
+                int hiddenReps = 0;
+                int selectedReps = 0;
+
+                for (int j = 0; j < view.DescendantEntries.Count; j++)
+                {
+                    List<BlockBehaviour> entry = view.DescendantEntries[j];
+                    if (entry == null || entry.Count == 0 || entry[0] == null)
+                    {
+                        forceRebuild = true;
+                        return;
+                    }
+
+                    totalReps++;
+                    if (BlockVisibilityHelper.IsHidden(entry[0]))
+                    {
+                        hiddenReps++;
+                    }
+                    else
+                    {
+                        visibleReps++;
+                        if (selectedSet.Contains(entry[0]))
+                        {
+                            selectedReps++;
+                        }
+                    }
+                }
+
+                bool allHidden = (totalReps > 0 && hiddenReps == totalReps);
+                bool isExplicitSelected = BlockSelectionHelper.IsFolderSelected(view.FolderId);
+
+                if (view.BackgroundImage != null)
+                {
+                    Color targetColor;
+                    if (isExplicitSelected || (visibleReps > 0 && selectedReps == visibleReps))
+                    {
+                        targetColor = BlockSelectionHelper.SelectedRowColor;
+                    }
+                    else if (selectedReps > 0)
+                    {
+                        targetColor = Color.Lerp(view.NormalColor, BlockSelectionHelper.SelectedRowColor, PARTIAL_SELECT_BLEND);
+                    }
+                    else
+                    {
+                        targetColor = view.NormalColor;
+                    }
+
+                    if (view.BackgroundImage.color != targetColor)
+                    {
+                        view.BackgroundImage.color = targetColor;
+                    }
+                }
+
+                if (view.LabelText != null)
+                {
+                    Color targetTextColor = allHidden
+                        ? MakeDimmedColor(view.NormalTextColor)
+                        : view.NormalTextColor;
+                    if (view.LabelText.color != targetTextColor)
+                    {
+                        view.LabelText.color = targetTextColor;
+                    }
+                }
+
+                ApplyHideIcons(view.HideButton, allHidden);
+            }
+        }
+
+        private static bool AreAllEntriesHidden(List<List<BlockBehaviour>> entries)
+        {
+            if (entries == null || entries.Count == 0) return false;
+
+            int validCount = 0;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                List<BlockBehaviour> entry = entries[i];
+                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
+
+                validCount++;
+                if (!BlockVisibilityHelper.IsHidden(entry[0]))
+                {
+                    return false;
+                }
+            }
+            return validCount > 0;
         }
 
         public static HideButtonRefs FindHideButton(Transform rowTransform)
@@ -375,15 +611,16 @@ namespace OutlinerSpace
         {
             for (int i = 0; i < activeRows.Count; i++)
             {
-                if (activeRows[i] != null && activeRows[i].RowObject != null)
+                if (activeRows[i] != null)
                 {
-                    GameObject rowObj = activeRows[i].RowObject;
-                    rowObj.SetActive(false);
-                    UnityEngine.Object.Destroy(rowObj);
+                    activeRows[i].SetActive(false);
+                    UnityEngine.Object.Destroy(activeRows[i]);
                 }
             }
             activeRows.Clear();
-            activeRowEntries.Clear();
+            folderRowViews.Clear();
+            blockRowViews.Clear();
+            selectableRows.Clear();
         }
     }
 }

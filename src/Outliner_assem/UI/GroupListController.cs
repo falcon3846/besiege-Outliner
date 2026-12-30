@@ -38,6 +38,7 @@ namespace OutlinerSpace
         private static RectTransform scrollViewRect;
         private static RectTransform viewportRect;
         private static RectTransform contentRect;
+        private static GameObject scrollBackdrop;
 
         private static readonly List<GameObject> activeRows = new List<GameObject>();
         private static readonly List<GroupRowView> groupRowViews = new List<GroupRowView>();
@@ -79,6 +80,7 @@ namespace OutlinerSpace
 
             contentRect.pivot = new Vector2(contentRect.pivot.x, 1f);
             ElementTemplates.DestroyAllChildren(contentRect);
+            scrollBackdrop = ElementTemplates.InstantiateScrollBackdrop(contentRect, "ScrollBackdrop");
 
             forceRebuild = true;
             RefreshIfNeeded();
@@ -87,6 +89,12 @@ namespace OutlinerSpace
         public static void ClearUI()
         {
             DestroyActiveRows();
+            if (scrollBackdrop != null)
+            {
+                scrollBackdrop.SetActive(false);
+                UnityEngine.Object.Destroy(scrollBackdrop);
+                scrollBackdrop = null;
+            }
             scrollViewRect = null;
             viewportRect = null;
             contentRect = null;
@@ -292,13 +300,14 @@ namespace OutlinerSpace
                     selectableRows.Add(memberSelRow);
 
                     int capturedMemberRowIndex = memberRowIndex;
+                    BlockBehaviour capturedRep = rep;
                     ListController.AttachRowClick(blockRow, blockBg, delegate
                     {
                         BlockSelectionHelper.HandleGroupListClick(capturedMemberRowIndex, selectableRows);
                     });
                     ListController.BindChildButtonClick(blockRow.transform, "BlockButton", delegate
                     {
-                        BlockSelectionHelper.HandleGroupListClick(capturedMemberRowIndex, selectableRows);
+                        CameraHelper.FocusBlock(capturedRep);
                     });
 
                     HideButtonRefs memberHideBtn = ListController.FindHideButton(blockRow.transform);
@@ -334,6 +343,11 @@ namespace OutlinerSpace
             float neededHeight = cursorY + BOTTOM_PADDING;
             float finalHeight = (neededHeight > minHeight) ? neededHeight : minHeight;
             contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, finalHeight);
+
+            if (scrollBackdrop != null)
+            {
+                scrollBackdrop.transform.SetAsFirstSibling();
+            }
 
             UpdateRowVisuals();
         }

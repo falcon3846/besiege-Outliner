@@ -9,6 +9,7 @@ namespace OutlinerSpace
         None,
         ExternalBlock,
         HierarchyRow,
+        HierarchyFolder,
         GroupHeader,
         GroupMember
     }
@@ -22,9 +23,17 @@ namespace OutlinerSpace
         public List<List<BlockBehaviour>> MemberEntries;
     }
 
+    public class HierarchySelectableRow
+    {
+        public bool IsFolder;
+        public string FolderId;
+        public Guid RepGuid;
+        public List<BlockBehaviour> Blocks;
+        public List<List<BlockBehaviour>> MemberEntries;
+    }
+
     public static class BlockSelectionHelper
     {
-        // ゲーム内の選択アウトライン色（赤オレンジ系）に合わせたハイライト色
         public static readonly Color SelectedRowColor = new Color(0.96f, 0.28f, 0.03f, 0.80f);
 
         private const string TRANSLATE_TOOL_HUD_PATH = "HUD/TopBar/Mover/Align (Middle)/Buttons/Translate Tool";
@@ -34,15 +43,19 @@ namespace OutlinerSpace
         private static readonly List<BlockBehaviour> shiftBaseSelection = new List<BlockBehaviour>();
         private static readonly List<string> selectedGroupIds = new List<string>();
         private static readonly List<string> shiftBaseGroupIds = new List<string>();
+        private static readonly List<string> selectedFolderIds = new List<string>();
+        private static readonly List<string> shiftBaseFolderIds = new List<string>();
 
         private static bool hasShiftBase = false;
         private static int selectionVersion = 0;
 
         private static OutlinerAnchorKind anchorKind = OutlinerAnchorKind.None;
         private static string anchorGroupId = "";
+        private static string anchorFolderId = "";
         private static Guid anchorBlockGuid = Guid.Empty;
         private static BlockBehaviour anchorRawBlock = null;
         private static string lastSelectedUserGroupId = "";
+        private static string lastSelectedFolderId = "";
 
         public static int SelectionVersion
         {
@@ -62,10 +75,29 @@ namespace OutlinerSpace
             }
         }
 
+        public static string LastSelectedFolderId
+        {
+            get
+            {
+                if (string.IsNullOrEmpty(lastSelectedFolderId)) return "";
+                if (OutlinerState.FindFolderById(lastSelectedFolderId) == null)
+                {
+                    lastSelectedFolderId = "";
+                }
+                return lastSelectedFolderId;
+            }
+        }
+
         public static bool IsGroupSelected(string groupId)
         {
             if (string.IsNullOrEmpty(groupId)) return false;
             return selectedGroupIds.Contains(groupId);
+        }
+
+        public static bool IsFolderSelected(string folderId)
+        {
+            if (string.IsNullOrEmpty(folderId)) return false;
+            return selectedFolderIds.Contains(folderId);
         }
 
         public static List<string> GetSelectedUserGroupIds()
@@ -82,6 +114,20 @@ namespace OutlinerSpace
             return result;
         }
 
+        public static List<string> GetSelectedFolderIds()
+        {
+            List<string> result = new List<string>();
+            for (int i = 0; i < selectedFolderIds.Count; i++)
+            {
+                string id = selectedFolderIds[i];
+                if (OutlinerState.FindFolderById(id) != null && !result.Contains(id))
+                {
+                    result.Add(id);
+                }
+            }
+            return result;
+        }
+
         public static void SelectCreatedGroup(string groupId)
         {
             if (OutlinerState.FindUserGroupById(groupId) == null) return;
@@ -91,6 +137,17 @@ namespace OutlinerSpace
             selectedGroupIds.Add(groupId);
             lastSelectedUserGroupId = groupId;
             SetGroupHeaderAnchor(groupId);
+        }
+
+        public static void SelectCreatedFolder(string folderId)
+        {
+            if (OutlinerState.FindFolderById(folderId) == null) return;
+
+            ResetShiftBase();
+            selectedFolderIds.Clear();
+            selectedFolderIds.Add(folderId);
+            lastSelectedFolderId = folderId;
+            SetHierarchyFolderAnchor(folderId);
         }
 
         public static void OnGroupsDeleted(List<string> deletedIds)
@@ -116,6 +173,32 @@ namespace OutlinerSpace
             if (string.IsNullOrEmpty(lastSelectedUserGroupId))
             {
                 lastSelectedUserGroupId = FindLastSelectedUserGroupInList();
+            }
+        }
+
+        public static void OnFoldersDeleted(List<string> deletedIds)
+        {
+            if (deletedIds == null || deletedIds.Count == 0) return;
+
+            for (int i = 0; i < deletedIds.Count; i++)
+            {
+                string id = deletedIds[i];
+                selectedFolderIds.Remove(id);
+                shiftBaseFolderIds.Remove(id);
+
+                if (anchorFolderId == id)
+                {
+                    ClearAnchor();
+                }
+                if (lastSelectedFolderId == id)
+                {
+                    lastSelectedFolderId = "";
+                }
+            }
+
+            if (string.IsNullOrEmpty(lastSelectedFolderId))
+            {
+                lastSelectedFolderId = FindLastSelectedFolderInList();
             }
         }
 
@@ -275,6 +358,7 @@ namespace OutlinerSpace
                 {
                     lastObservedSelection.Clear();
                     selectedGroupIds.Clear();
+                    selectedFolderIds.Clear();
                     ResetShiftBase();
                     ClearAnchor();
                     selectionVersion++;
@@ -310,6 +394,7 @@ namespace OutlinerSpace
 
             CopyListInto(current, lastObservedSelection);
             selectedGroupIds.Clear();
+            selectedFolderIds.Clear();
             ResetShiftBase();
             selectionVersion++;
 
@@ -321,6 +406,7 @@ namespace OutlinerSpace
             {
                 anchorKind = OutlinerAnchorKind.ExternalBlock;
                 anchorGroupId = "";
+                anchorFolderId = "";
                 anchorBlockGuid = newlyAdded.Guid;
                 anchorRawBlock = newlyAdded;
             }
@@ -414,32 +500,60 @@ namespace OutlinerSpace
             return cachedTranslateButton;
         }
 
-        public static void HandleHierarchyClick(int clickedIndex, List<List<BlockBehaviour>> rowEntries)
+        public static void HandleHierarchyListClick(int clickedIndex, List<HierarchySelectableRow> rows)
         {
             if (StatMaster.levelSimulating) return;
-            if (rowEntries == null || clickedIndex < 0 || clickedIndex >= rowEntries.Count) return;
+            if (rows == null || clickedIndex < 0 || clickedIndex >= rows.Count) return;
 
-            List<BlockBehaviour> clickedGroup = rowEntries[clickedIndex];
-            if (clickedGroup == null || clickedGroup.Count == 0 || clickedGroup[0] == null) return;
+            HierarchySelectableRow clicked = rows[clickedIndex];
+            if (clicked == null) return;
 
-            // 非表示中のブロック単体クリックは無視
-            if (BlockVisibilityHelper.IsEntryHidden(clickedGroup)) return;
+            if (!clicked.IsFolder)
+            {
+                if (clicked.Blocks == null || clicked.Blocks.Count == 0 || clicked.Blocks[0] == null)
+                {
+                    return;
+                }
+                if (BlockVisibilityHelper.IsEntryHidden(clicked.Blocks))
+                {
+                    return;
+                }
+            }
 
             selectedGroupIds.Clear();
 
             if (IsShiftHeld())
             {
-                int anchorIndex = FindHierarchyAnchorIndex(rowEntries);
+                int anchorIndex = FindHierarchyListAnchorIndex(rows);
                 if (anchorIndex >= 0)
                 {
                     EnsureShiftBaseCaptured();
                     List<BlockBehaviour> nextSelection = CopyNonNullList(shiftBaseSelection);
+                    CopyStringListInto(shiftBaseFolderIds, selectedFolderIds);
 
                     int start = (anchorIndex < clickedIndex) ? anchorIndex : clickedIndex;
                     int end = (anchorIndex > clickedIndex) ? anchorIndex : clickedIndex;
+                    bool bothFolders = rows[anchorIndex].IsFolder && clicked.IsFolder;
+
                     for (int i = start; i <= end; i++)
                     {
-                        AddUniqueVisibleBlocks(rowEntries[i], nextSelection);
+                        HierarchySelectableRow r = rows[i];
+                        if (r == null) continue;
+
+                        if (!r.IsFolder)
+                        {
+                            AddUniqueVisibleBlocks(r.Blocks, nextSelection);
+                        }
+                        else if (bothFolders || i == anchorIndex || i == clickedIndex)
+                        {
+                            AddSelectedFolderId(r.FolderId);
+                            AddUniqueVisibleGroupEntries(r.MemberEntries, nextSelection);
+                        }
+                    }
+
+                    if (clicked.IsFolder)
+                    {
+                        RememberFolderSelection(clicked.FolderId);
                     }
 
                     SelectBlocks(nextSelection);
@@ -451,51 +565,169 @@ namespace OutlinerSpace
             {
                 ResetShiftBase();
                 List<BlockBehaviour> nextSelection = CopyCurrentSelection();
-                BlockBehaviour rep = clickedGroup[0];
-                bool alreadySelected = nextSelection.Contains(rep);
 
-                for (int i = 0; i < clickedGroup.Count; i++)
+                if (!clicked.IsFolder)
                 {
-                    BlockBehaviour bb = clickedGroup[i];
-                    if (bb == null) continue;
+                    selectedFolderIds.Clear();
+                    BlockBehaviour rep = clicked.Blocks[0];
+                    bool alreadySelected = nextSelection.Contains(rep);
 
-                    if (alreadySelected)
+                    for (int i = 0; i < clicked.Blocks.Count; i++)
                     {
-                        nextSelection.Remove(bb);
+                        BlockBehaviour bb = clicked.Blocks[i];
+                        if (bb == null) continue;
+
+                        if (alreadySelected)
+                        {
+                            nextSelection.Remove(bb);
+                        }
+                        else if (!BlockVisibilityHelper.IsHidden(bb) && !nextSelection.Contains(bb))
+                        {
+                            nextSelection.Add(bb);
+                        }
                     }
-                    else if (!BlockVisibilityHelper.IsHidden(bb) && !nextSelection.Contains(bb))
+
+                    SelectBlocks(nextSelection);
+
+                    if (!alreadySelected)
                     {
-                        nextSelection.Add(bb);
+                        SetBlockAnchor(OutlinerAnchorKind.HierarchyRow, "", rep);
+                    }
+                    else if (anchorBlockGuid == rep.Guid &&
+                        (anchorKind == OutlinerAnchorKind.HierarchyRow ||
+                         anchorKind == OutlinerAnchorKind.GroupMember ||
+                         anchorKind == OutlinerAnchorKind.ExternalBlock))
+                    {
+                        ClearAnchor();
                     }
                 }
-
-                SelectBlocks(nextSelection);
-
-                if (!alreadySelected)
+                else
                 {
-                    SetBlockAnchor(OutlinerAnchorKind.HierarchyRow, "", rep);
-                }
-                else if (anchorBlockGuid == rep.Guid &&
-                    (anchorKind == OutlinerAnchorKind.HierarchyRow ||
-                     anchorKind == OutlinerAnchorKind.GroupMember ||
-                     anchorKind == OutlinerAnchorKind.ExternalBlock))
-                {
-                    ClearAnchor();
+                    List<BlockBehaviour> visibleBlocks = new List<BlockBehaviour>();
+                    List<BlockBehaviour> visibleReps = new List<BlockBehaviour>();
+                    CollectVisibleGroupBlocks(clicked.MemberEntries, visibleBlocks, visibleReps);
+
+                    bool isFolderMarked = selectedFolderIds.Contains(clicked.FolderId);
+                    bool allRepsSelected = (visibleReps.Count > 0);
+                    for (int i = 0; i < visibleReps.Count; i++)
+                    {
+                        if (!nextSelection.Contains(visibleReps[i]))
+                        {
+                            allRepsSelected = false;
+                            break;
+                        }
+                    }
+
+                    bool shouldDeselect = (visibleBlocks.Count == 0)
+                        ? isFolderMarked
+                        : (isFolderMarked || allRepsSelected);
+
+                    if (shouldDeselect)
+                    {
+                        selectedFolderIds.Remove(clicked.FolderId);
+
+                        for (int i = 0; i < visibleBlocks.Count; i++)
+                        {
+                            nextSelection.Remove(visibleBlocks[i]);
+                        }
+
+                        if (visibleBlocks.Count > 0)
+                        {
+                            SelectBlocks(nextSelection);
+                        }
+
+                        if (anchorKind == OutlinerAnchorKind.HierarchyFolder &&
+                            anchorFolderId == clicked.FolderId)
+                        {
+                            ClearAnchor();
+                        }
+
+                        if (lastSelectedFolderId == clicked.FolderId)
+                        {
+                            lastSelectedFolderId = FindLastSelectedFolderInList();
+                        }
+                    }
+                    else
+                    {
+                        AddSelectedFolderId(clicked.FolderId);
+                        RememberFolderSelection(clicked.FolderId);
+
+                        for (int i = 0; i < visibleBlocks.Count; i++)
+                        {
+                            if (!nextSelection.Contains(visibleBlocks[i]))
+                            {
+                                nextSelection.Add(visibleBlocks[i]);
+                            }
+                        }
+
+                        if (visibleBlocks.Count > 0)
+                        {
+                            SelectBlocks(nextSelection);
+                        }
+
+                        SetHierarchyFolderAnchor(clicked.FolderId);
+                    }
                 }
                 return;
             }
 
             ResetShiftBase();
             List<BlockBehaviour> current = CopyCurrentSelection();
-            if (IsExactSelection(current, clickedGroup))
+            if (!clicked.IsFolder)
             {
-                ClearAnchor();
-                SelectBlocks(null);
-                return;
-            }
+                selectedFolderIds.Clear();
 
-            SetBlockAnchor(OutlinerAnchorKind.HierarchyRow, "", clickedGroup[0]);
-            SelectBlocks(clickedGroup);
+                if (IsExactSelection(current, clicked.Blocks))
+                {
+                    ClearAnchor();
+                    SelectBlocks(null);
+                    return;
+                }
+
+                SetBlockAnchor(OutlinerAnchorKind.HierarchyRow, "", clicked.Blocks[0]);
+                SelectBlocks(clicked.Blocks);
+            }
+            else
+            {
+                List<BlockBehaviour> visibleBlocks = new List<BlockBehaviour>();
+                List<BlockBehaviour> unusedReps = new List<BlockBehaviour>();
+                CollectVisibleGroupBlocks(clicked.MemberEntries, visibleBlocks, unusedReps);
+
+                bool isOnlyThisFolderSelected =
+                    (selectedFolderIds.Count == 1 && selectedFolderIds[0] == clicked.FolderId);
+
+                if (visibleBlocks.Count == 0)
+                {
+                    if (isOnlyThisFolderSelected && current.Count == 0)
+                    {
+                        selectedFolderIds.Clear();
+                        ClearAnchor();
+                        return;
+                    }
+
+                    selectedFolderIds.Clear();
+                    AddSelectedFolderId(clicked.FolderId);
+                    RememberFolderSelection(clicked.FolderId);
+                    SetHierarchyFolderAnchor(clicked.FolderId);
+                    SelectBlocks(null);
+                    return;
+                }
+
+                if ((isOnlyThisFolderSelected || selectedFolderIds.Count == 0) &&
+                    IsExactSelection(current, visibleBlocks))
+                {
+                    selectedFolderIds.Clear();
+                    ClearAnchor();
+                    SelectBlocks(null);
+                    return;
+                }
+
+                selectedFolderIds.Clear();
+                AddSelectedFolderId(clicked.FolderId);
+                RememberFolderSelection(clicked.FolderId);
+                SetHierarchyFolderAnchor(clicked.FolderId);
+                SelectBlocks(visibleBlocks);
+            }
         }
 
         public static void HandleGroupListClick(int clickedIndex, List<OutlinerSelectableRow> rows)
@@ -517,6 +749,8 @@ namespace OutlinerSpace
                     return;
                 }
             }
+
+            selectedFolderIds.Clear();
 
             if (IsShiftHeld())
             {
@@ -693,7 +927,6 @@ namespace OutlinerSpace
 
                 if (visibleBlocks.Count == 0)
                 {
-                    // 空グループまたは全員非表示のグループ見出しをトグル選択（リネーム・削除用）
                     if (isOnlyThisGroupSelected && current.Count == 0)
                     {
                         selectedGroupIds.Clear();
@@ -734,11 +967,27 @@ namespace OutlinerSpace
             selectedGroupIds.Add(groupId);
         }
 
+        private static void AddSelectedFolderId(string folderId)
+        {
+            if (string.IsNullOrEmpty(folderId)) return;
+
+            selectedFolderIds.Remove(folderId);
+            selectedFolderIds.Add(folderId);
+        }
+
         private static void RememberUserGroupSelection(string groupId)
         {
             if (OutlinerState.FindUserGroupById(groupId) != null)
             {
                 lastSelectedUserGroupId = groupId;
+            }
+        }
+
+        private static void RememberFolderSelection(string folderId)
+        {
+            if (OutlinerState.FindFolderById(folderId) != null)
+            {
+                lastSelectedFolderId = folderId;
             }
         }
 
@@ -749,6 +998,18 @@ namespace OutlinerSpace
                 if (OutlinerState.FindUserGroupById(selectedGroupIds[i]) != null)
                 {
                     return selectedGroupIds[i];
+                }
+            }
+            return "";
+        }
+
+        private static string FindLastSelectedFolderInList()
+        {
+            for (int i = selectedFolderIds.Count - 1; i >= 0; i--)
+            {
+                if (OutlinerState.FindFolderById(selectedFolderIds[i]) != null)
+                {
+                    return selectedFolderIds[i];
                 }
             }
             return "";
@@ -803,25 +1064,39 @@ namespace OutlinerSpace
             return Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
         }
 
-        private static int FindHierarchyAnchorIndex(List<List<BlockBehaviour>> rowEntries)
+        private static int FindHierarchyListAnchorIndex(List<HierarchySelectableRow> rows)
         {
             if (anchorKind == OutlinerAnchorKind.None || anchorKind == OutlinerAnchorKind.GroupHeader)
             {
                 return -1;
             }
 
-            for (int i = 0; i < rowEntries.Count; i++)
+            if (anchorKind == OutlinerAnchorKind.HierarchyFolder)
             {
-                List<BlockBehaviour> entry = rowEntries[i];
-                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    HierarchySelectableRow r = rows[i];
+                    if (r != null && r.IsFolder && r.FolderId == anchorFolderId)
+                    {
+                        return i;
+                    }
+                }
+                return -1;
+            }
 
-                if (entry[0].Guid == anchorBlockGuid)
+            for (int i = 0; i < rows.Count; i++)
+            {
+                HierarchySelectableRow r = rows[i];
+                if (r == null || r.IsFolder) continue;
+
+                if (r.RepGuid == anchorBlockGuid)
                 {
                     return i;
                 }
                 if (anchorKind == OutlinerAnchorKind.ExternalBlock &&
                     anchorRawBlock != null &&
-                    entry.Contains(anchorRawBlock))
+                    r.Blocks != null &&
+                    r.Blocks.Contains(anchorRawBlock))
                 {
                     return i;
                 }
@@ -831,7 +1106,10 @@ namespace OutlinerSpace
 
         private static int FindGroupAnchorIndex(List<OutlinerSelectableRow> rows)
         {
-            if (anchorKind == OutlinerAnchorKind.None) return -1;
+            if (anchorKind == OutlinerAnchorKind.None || anchorKind == OutlinerAnchorKind.HierarchyFolder)
+            {
+                return -1;
+            }
 
             if (anchorKind == OutlinerAnchorKind.GroupHeader)
             {
@@ -887,6 +1165,7 @@ namespace OutlinerSpace
 
             CaptureCurrentSelectionInto(shiftBaseSelection);
             CopyStringListInto(selectedGroupIds, shiftBaseGroupIds);
+            CopyStringListInto(selectedFolderIds, shiftBaseFolderIds);
             hasShiftBase = true;
         }
 
@@ -895,12 +1174,14 @@ namespace OutlinerSpace
             hasShiftBase = false;
             shiftBaseSelection.Clear();
             shiftBaseGroupIds.Clear();
+            shiftBaseFolderIds.Clear();
         }
 
         private static void SetBlockAnchor(OutlinerAnchorKind kind, string groupId, BlockBehaviour rep)
         {
             anchorKind = kind;
             anchorGroupId = (groupId != null) ? groupId : "";
+            anchorFolderId = "";
             anchorBlockGuid = (rep != null) ? rep.Guid : Guid.Empty;
             anchorRawBlock = rep;
         }
@@ -909,6 +1190,16 @@ namespace OutlinerSpace
         {
             anchorKind = OutlinerAnchorKind.GroupHeader;
             anchorGroupId = (groupId != null) ? groupId : "";
+            anchorFolderId = "";
+            anchorBlockGuid = Guid.Empty;
+            anchorRawBlock = null;
+        }
+
+        private static void SetHierarchyFolderAnchor(string folderId)
+        {
+            anchorKind = OutlinerAnchorKind.HierarchyFolder;
+            anchorGroupId = "";
+            anchorFolderId = (folderId != null) ? folderId : "";
             anchorBlockGuid = Guid.Empty;
             anchorRawBlock = null;
         }
@@ -917,6 +1208,7 @@ namespace OutlinerSpace
         {
             anchorKind = OutlinerAnchorKind.None;
             anchorGroupId = "";
+            anchorFolderId = "";
             anchorBlockGuid = Guid.Empty;
             anchorRawBlock = null;
         }
