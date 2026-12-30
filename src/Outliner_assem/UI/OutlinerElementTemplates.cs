@@ -127,6 +127,31 @@ namespace OutlinerSpace
             topPadding = FALLBACK_TOP_PADDING;
         }
 
+        /// <summary>
+        /// Content 配下に残っている既存行（UIFactory 保存時の混入や孤立行）を掃除する
+        /// </summary>
+        public static void DestroyAllChildren(Transform parent)
+        {
+            if (parent == null) return;
+
+            for (int i = parent.childCount - 1; i >= 0; i--)
+            {
+                Transform child = parent.GetChild(i);
+                if (child == null) continue;
+
+                GameObject childObj = child.gameObject;
+                if (childObj == blockTemplate || childObj == fileTemplate)
+                {
+                    childObj.SetActive(false);
+                    continue;
+                }
+
+                // Destroy はフレーム末尾まで遅延するため、先に非アクティブ化して二重描画を防ぐ
+                childObj.SetActive(false);
+                UnityEngine.Object.Destroy(childObj);
+            }
+        }
+
         public static GameObject InstantiateBlockRow(Transform parent, string rowName)
         {
             return InstantiateTemplate(blockTemplate, parent, rowName);

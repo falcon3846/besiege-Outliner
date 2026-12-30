@@ -62,6 +62,9 @@ namespace OutlinerSpace
             // è„í[äÓèÄÇ≈â∫Ç÷êLÇ—ÇÈÇÊÇ§Ç… Pivot.y Ç 1 Ç…ëµÇ¶ÇÈ
             contentRect.pivot = new Vector2(contentRect.pivot.x, 1f);
 
+            // UIFactory ï€ë∂éûÇ…ç¨ì¸ÇµÇΩçsÇ‚å«óßçsÇë|èúÇ∑ÇÈ
+            OutlinerElementTemplates.DestroyAllChildren(contentRect);
+
             forceRebuild = true;
             RefreshIfNeeded();
         }
@@ -283,7 +286,9 @@ namespace OutlinerSpace
             {
                 if (activeRows[i] != null && activeRows[i].RowObject != null)
                 {
-                    UnityEngine.Object.Destroy(activeRows[i].RowObject);
+                    GameObject rowObj = activeRows[i].RowObject;
+                    rowObj.SetActive(false);
+                    UnityEngine.Object.Destroy(rowObj);
                 }
             }
             activeRows.Clear();

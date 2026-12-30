@@ -81,6 +81,7 @@
     <Compile Include="UI\OutlinerListController.cs" />
     <Compile Include="UI\OutlinerTabController.cs" />
     <Compile Include="UI\OutlinerUIController.cs" />
+    <Compile Include="UI\OutlinerWarningOffsetController.cs" />
   </ItemGroup>
   <ItemGroup />
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

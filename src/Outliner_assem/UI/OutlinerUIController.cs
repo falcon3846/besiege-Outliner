@@ -63,6 +63,7 @@ namespace OutlinerSpace
 
         public static void ClearUI()
         {
+            OutlinerWarningOffsetController.Clear();
             OutlinerTabController.ClearUI();
             OutlinerListController.ClearUI();
             OutlinerGroupListController.ClearUI();
@@ -196,6 +197,7 @@ namespace OutlinerSpace
         {
             OutlinerElementTemplates.Bind(projectRoot);
             BindMainPanelToggle(projectRoot);
+            OutlinerWarningOffsetController.BindUI(projectRoot);
             OutlinerTabController.BindUI(projectRoot);
             OutlinerListController.BindUI(projectRoot);
             OutlinerGroupListController.BindUI(projectRoot);

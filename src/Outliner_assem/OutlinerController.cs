@@ -29,5 +29,12 @@ namespace OutlinerSpace
                 OutlinerGroupListController.Tick();
             }
         }
+
+        private void LateUpdate()
+        {
+            if (Mod.SceneNotPlayable()) return;
+
+            OutlinerWarningOffsetController.Tick();
+        }
     }
 }

@@ -36,6 +36,9 @@ namespace OutlinerSpace
         private static Guid anchorBlockGuid = Guid.Empty;
         private static BlockBehaviour anchorRawBlock = null;
 
+        private const string TRANSLATE_TOOL_HUD_PATH = "HUD/TopBar/Mover/Align (Middle)/Buttons/Translate Tool";
+        private static TranslateButton cachedTranslateButton = null;
+
         /// <summary>
         /// BuildingBlocks の設置順を保ったまま、
         /// 通常ブロックは1個、BuildSurface は配下の Node / Edge をまとめた1塊として返す
@@ -46,11 +49,15 @@ namespace OutlinerSpace
             if (allBlocks == null) return entries;
 
             List<BlockBehaviour> surfaceOwnedParts = new List<BlockBehaviour>();
+            HashSet<Guid> seenGuids = new HashSet<Guid>();
 
             // 先に全 BuildSurface が所有している Node / Edge を把握しておく
             for (int i = 0; i < allBlocks.Count; i++)
             {
-                BuildSurface surface = allBlocks[i] as BuildSurface;
+                BlockBehaviour bb = allBlocks[i];
+                if (bb == null || bb.gameObject == null) continue;
+
+                BuildSurface surface = bb as BuildSurface;
                 if (surface == null) continue;
 
                 CollectSurfaceParts(surface, surfaceOwnedParts);
@@ -60,11 +67,19 @@ namespace OutlinerSpace
             for (int i = 0; i < allBlocks.Count; i++)
             {
                 BlockBehaviour b = allBlocks[i];
-                if (b == null) continue;
+                if (b == null || b.gameObject == null) continue;
+
+                // 同一 Guid の重複混入のみ除外する（別 Guid の複数コアブロックは保持）
+                if (b.Guid != Guid.Empty && seenGuids.Contains(b.Guid))
+                {
+                    continue;
+                }
 
                 BuildSurface surface = b as BuildSurface;
                 if (surface != null)
                 {
+                    if (b.Guid != Guid.Empty) seenGuids.Add(b.Guid);
+
                     List<BlockBehaviour> surfaceGroup = new List<BlockBehaviour>();
                     surfaceGroup.Add(surface);
                     CollectSurfaceParts(surface, surfaceGroup);
@@ -77,6 +92,8 @@ namespace OutlinerSpace
                 {
                     continue;
                 }
+
+                if (b.Guid != Guid.Empty) seenGuids.Add(b.Guid);
 
                 List<BlockBehaviour> singleGroup = new List<BlockBehaviour>();
                 singleGroup.Add(b);
@@ -206,12 +223,7 @@ namespace OutlinerSpace
                 return 0;
             }
 
-            var sc = AdvancedBlockEditor.Instance.selectionController;
-            sc.DeselectAll(addToUndo: false);
-
-            List<ISelectable> before = new List<ISelectable>();
             List<ISelectable> entities = new List<ISelectable>();
-
             if (targets != null)
             {
                 for (int i = 0; i < targets.Count; i++)
@@ -224,8 +236,19 @@ namespace OutlinerSpace
                 }
             }
 
+            // ブロックを選択するときだけ、移動／回転／スケール以外のモードから移動モードへ切り替える
+            // （選択解除のときはツールを変えない）
             if (entities.Count > 0)
             {
+                EnsureTransformToolActive();
+            }
+
+            var sc = AdvancedBlockEditor.Instance.selectionController;
+            sc.DeselectAll(addToUndo: false);
+
+            if (entities.Count > 0)
+            {
+                List<ISelectable> before = new List<ISelectable>();
                 sc.Select(before, entities);
             }
 
@@ -233,6 +256,52 @@ namespace OutlinerSpace
             CaptureCurrentSelectionInto(lastObservedSelection);
 
             return (sc.MachineSelection != null) ? sc.MachineSelection.Count : 0;
+        }
+
+        private static void EnsureTransformToolActive()
+        {
+            StatMaster.Tool currentTool = StatMaster.Mode.selectedTool;
+            if (currentTool == StatMaster.Tool.Translate ||
+                currentTool == StatMaster.Tool.Rotate ||
+                currentTool == StatMaster.Tool.Scale)
+            {
+                return;
+            }
+
+            TranslateButton translateButton = GetTranslateButton();
+            if (translateButton != null && translateButton.enabled)
+            {
+                translateButton.OnClicked();
+                if (StatMaster.Mode.selectedTool == StatMaster.Tool.Translate)
+                {
+                    return;
+                }
+            }
+
+            // フォールバック
+            StatMaster.Mode.selectedTool = StatMaster.Tool.Translate;
+        }
+
+        private static TranslateButton GetTranslateButton()
+        {
+            // シーン遷移で破棄された場合は Unity の == null 判定で自動再取得される
+            if (cachedTranslateButton != null)
+            {
+                return cachedTranslateButton;
+            }
+
+            Transform t = OutlinerUIController.FindHudObject(TRANSLATE_TOOL_HUD_PATH);
+            if (t != null)
+            {
+                cachedTranslateButton = t.GetComponent<TranslateButton>();
+            }
+
+            if (cachedTranslateButton == null)
+            {
+                cachedTranslateButton = UnityEngine.Object.FindObjectOfType<TranslateButton>();
+            }
+
+            return cachedTranslateButton;
         }
 
         public static void HandleHierarchyClick(int clickedIndex, List<List<BlockBehaviour>> rowEntries)
@@ -301,8 +370,16 @@ namespace OutlinerSpace
                 return;
             }
 
-            // 通常クリック：単一選択＋アンカー更新
+            // 通常クリック：その項目だけが選択中なら解除、それ以外は単一選択＋アンカー更新
             ResetShiftBase();
+            List<BlockBehaviour> current = CopyCurrentSelection();
+            if (IsExactSelection(current, clickedGroup))
+            {
+                ClearAnchor();
+                SelectBlocks(null);
+                return;
+            }
+
             SetBlockAnchor(OutlinerAnchorKind.HierarchyRow, "", clickedGroup[0]);
             SelectBlocks(clickedGroup);
         }
@@ -438,10 +515,18 @@ namespace OutlinerSpace
                 return;
             }
 
-            // 通常クリック：単一／単一グループ選択＋アンカー更新
+            // 通常クリック：その項目／グループだけが選択中なら解除、それ以外は選択＋アンカー更新
             ResetShiftBase();
+            List<BlockBehaviour> current = CopyCurrentSelection();
             if (!clicked.IsGroupHeader)
             {
+                if (IsExactSelection(current, clicked.Blocks))
+                {
+                    ClearAnchor();
+                    SelectBlocks(null);
+                    return;
+                }
+
                 SetBlockAnchor(OutlinerAnchorKind.GroupMember, clicked.GroupId, clicked.Blocks[0]);
                 SelectBlocks(clicked.Blocks);
             }
@@ -450,9 +535,56 @@ namespace OutlinerSpace
                 List<BlockBehaviour> groupBlocks = new List<BlockBehaviour>();
                 List<BlockBehaviour> unusedReps = new List<BlockBehaviour>();
                 CollectGroupBlocks(clicked.MemberEntries, groupBlocks, unusedReps);
+
+                if (groupBlocks.Count == 0 || IsExactSelection(current, groupBlocks))
+                {
+                    ClearAnchor();
+                    SelectBlocks(null);
+                    return;
+                }
+
                 SetGroupHeaderAnchor(clicked.GroupId);
                 SelectBlocks(groupBlocks);
             }
+        }
+
+        private static bool IsExactSelection(List<BlockBehaviour> current, List<BlockBehaviour> targetBlocks)
+        {
+            if (current == null || targetBlocks == null) return false;
+
+            HashSet<BlockBehaviour> targetSet = new HashSet<BlockBehaviour>();
+            for (int i = 0; i < targetBlocks.Count; i++)
+            {
+                BlockBehaviour bb = targetBlocks[i];
+                if (bb != null)
+                {
+                    targetSet.Add(bb);
+                }
+            }
+
+            if (targetSet.Count == 0) return false;
+
+            HashSet<BlockBehaviour> currentSet = new HashSet<BlockBehaviour>();
+            for (int i = 0; i < current.Count; i++)
+            {
+                BlockBehaviour bb = current[i];
+                if (bb != null)
+                {
+                    currentSet.Add(bb);
+                }
+            }
+
+            if (currentSet.Count != targetSet.Count) return false;
+
+            foreach (BlockBehaviour bb in targetSet)
+            {
+                if (!currentSet.Contains(bb))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private static bool IsCtrlHeld()

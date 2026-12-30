@@ -72,6 +72,9 @@ namespace OutlinerSpace
 
             contentRect.pivot = new Vector2(contentRect.pivot.x, 1f);
 
+            // UIFactory ï€ë∂éûÇ…ç¨ì¸ÇµÇΩçsÇ‚å«óßçsÇë|èúÇ∑ÇÈ
+            OutlinerElementTemplates.DestroyAllChildren(contentRect);
+
             forceRebuild = true;
             RefreshIfNeeded();
         }
@@ -367,6 +370,7 @@ namespace OutlinerSpace
             {
                 if (activeRows[i] != null)
                 {
+                    activeRows[i].SetActive(false);
                     UnityEngine.Object.Destroy(activeRows[i]);
                 }
             }
