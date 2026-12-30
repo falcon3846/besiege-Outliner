@@ -44,14 +44,15 @@ namespace OutlinerSpace
 
             if (currentBlocks.Count <= 1) return false;
 
-            // 階層ツリー（折りたたみ含む）から目標の物理ブロック順を構築
             List<BlockBehaviour> desiredBlocks = BuildDesiredPhysicalOrder(currentBlocks, currentIndexMap);
             if (desiredBlocks.Count != currentBlocks.Count) return false;
 
             int firstDiff = FindFirstDiffIndex(currentBlocks, desiredBlocks);
             if (firstDiff < 0) return false;
 
-            // 削除前にスナップショットを全件取得（1件でも失敗したら中断してブロック消失を防ぐ）
+            // 共有ノード／辺を持つサーフェスが分断されないよう開始位置を調整
+            firstDiff = ExpandFirstDiffForSharedSurfaces(desiredBlocks, firstDiff);
+
             List<BlockSnapshot> snapshots = new List<BlockSnapshot>();
             HashSet<Guid> hiddenGuids = new HashSet<Guid>();
 
@@ -85,10 +86,8 @@ namespace OutlinerSpace
 
             if (snapshots.Count == 0) return false;
 
-            // 組み替え前の選択 Guid を退避
             List<Guid> prevSelectedGuids = CaptureSelectedGuids();
 
-            // 選択解除してから古いブロックを削除
             if (AdvancedBlockEditor.Instance != null && AdvancedBlockEditor.Instance.selectionController != null)
             {
                 AdvancedBlockEditor.Instance.selectionController.DeselectAll(addToUndo: false);
@@ -108,9 +107,9 @@ namespace OutlinerSpace
             RemoveSnapshotsByBlockId(machine, snapshots, 71);
             RemoveOtherSnapshots(machine, snapshots);
 
-            // isLoadingInfo = true で目標順（Node → Edge → Surface）に再設置
             List<BlockBehaviour> recreatedBlocks = new List<BlockBehaviour>();
             List<BlockBehaviour> recreatedToHide = new List<BlockBehaviour>();
+            bool hasSurfaceParts = false;
 
             bool prevLoadingState = machine.isLoadingInfo;
             try
@@ -121,7 +120,6 @@ namespace OutlinerSpace
                 {
                     BlockSnapshot snap = snapshots[i];
 
-                    // 万一すでに残っている同一 Guid があれば重複設置しない
                     BlockBehaviour alreadyExists;
                     if (snap.Guid != Guid.Empty && machine.GetBlock(snap.Guid, out alreadyExists) && alreadyExists != null)
                     {
@@ -152,6 +150,15 @@ namespace OutlinerSpace
                         }
                     }
 
+                    if (snap.BlockId == 71 || snap.BlockId == 72 || snap.BlockId == 73)
+                    {
+                        hasSurfaceParts = true;
+                        if (machine.nodeController != null)
+                        {
+                            machine.nodeController.Refresh(recreated);
+                        }
+                    }
+
                     recreatedBlocks.Add(recreated);
                     if (snap.WasHidden || (recreated.Guid != Guid.Empty && hiddenGuids.Contains(recreated.Guid)))
                     {
@@ -164,16 +171,87 @@ namespace OutlinerSpace
                 machine.isLoadingInfo = prevLoadingState;
             }
 
-            // 元々非表示だったブロックを再度非表示化
+            // ビルドサーフェスの辺・頂点リンクとメッシュ／コライダーを再構築
+            if (hasSurfaceParts && machine.nodeController != null)
+            {
+                machine.nodeController.RefreshBlocks(true, true);
+            }
+
+            // メッシュ再構築後に非表示状態と選択状態を復元
             if (recreatedToHide.Count > 0)
             {
                 BlockVisibilityHelper.HideRecreatedBlocks(recreatedToHide);
             }
 
-            // 選択状態を新しいブロック参照で復元
             RestoreSelectionByGuids(machine, prevSelectedGuids);
 
             return recreatedBlocks.Count > 0;
+        }
+
+        private static int ExpandFirstDiffForSharedSurfaces(List<BlockBehaviour> desiredBlocks, int firstDiff)
+        {
+            if (firstDiff <= 1) return firstDiff;
+
+            Dictionary<BlockBehaviour, int> desiredIndex = new Dictionary<BlockBehaviour, int>();
+            for (int i = 0; i < desiredBlocks.Count; i++)
+            {
+                if (desiredBlocks[i] != null && !desiredIndex.ContainsKey(desiredBlocks[i]))
+                {
+                    desiredIndex.Add(desiredBlocks[i], i);
+                }
+            }
+
+            bool expanded = true;
+            while (expanded && firstDiff > 1)
+            {
+                expanded = false;
+
+                HashSet<BlockBehaviour> movingSet = new HashSet<BlockBehaviour>();
+                for (int i = firstDiff; i < desiredBlocks.Count; i++)
+                {
+                    if (desiredBlocks[i] != null)
+                    {
+                        movingSet.Add(desiredBlocks[i]);
+                    }
+                }
+
+                for (int i = 0; i < desiredBlocks.Count; i++)
+                {
+                    BuildSurface surface = desiredBlocks[i] as BuildSurface;
+                    if (surface == null) continue;
+
+                    List<BlockBehaviour> parts = new List<BlockBehaviour>();
+                    parts.Add(surface);
+                    BlockSelectionHelper.CollectSurfaceParts(surface, parts);
+
+                    bool touchesMoving = false;
+                    int minPartIndex = i;
+                    for (int j = 0; j < parts.Count; j++)
+                    {
+                        BlockBehaviour p = parts[j];
+                        if (p == null) continue;
+
+                        if (movingSet.Contains(p))
+                        {
+                            touchesMoving = true;
+                        }
+
+                        int idx;
+                        if (desiredIndex.TryGetValue(p, out idx) && idx < minPartIndex)
+                        {
+                            minPartIndex = idx;
+                        }
+                    }
+
+                    if (touchesMoving && minPartIndex < firstDiff)
+                    {
+                        firstDiff = (minPartIndex < 1) ? 1 : minPartIndex;
+                        expanded = true;
+                    }
+                }
+            }
+
+            return firstDiff;
         }
 
         private static List<BlockBehaviour> BuildDesiredPhysicalOrder(
@@ -235,7 +313,6 @@ namespace OutlinerSpace
                 }
             }
 
-            // 取りこぼし防止：ツリーに未収録のブロックがあれば元順で末尾補完
             for (int i = 0; i < currentBlocks.Count; i++)
             {
                 BlockBehaviour bb = currentBlocks[i];

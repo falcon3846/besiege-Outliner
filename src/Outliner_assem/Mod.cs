@@ -32,6 +32,14 @@ namespace OutlinerSpace
             {
                 UIController.RegisterSprites();
                 Events.OnActiveSceneChanged += OnSceneChanged;
+                Events.OnMachineLoaded += x =>
+                {
+                    OutlinerSaveHelper.ScheduleAutoLoad(x != null ? x.Name : null);
+                };
+                Events.OnMachineSave += x =>
+                {
+                    OutlinerSaveHelper.OnMachineSave(x != null ? x.Name : null);
+                };
                 OnSceneChanged(default(Scene), SceneManager.GetActiveScene());
             });
         }

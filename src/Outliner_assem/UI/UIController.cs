@@ -5,6 +5,7 @@ using System;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
+using UnityEngine.EventSystems;
 
 namespace OutlinerSpace
 {
@@ -26,6 +27,9 @@ namespace OutlinerSpace
         private static GameObject mainPanelObject;
         private static RectTransform headerIconRect;
         private static bool isMainPanelOpen = true;
+
+        private static CanvasGroup rootCanvasGroup;
+        private static Camera cachedHudCamera;
 
         public static GameObject CurrentProjectObject
         {
@@ -74,12 +78,19 @@ namespace OutlinerSpace
             mainPanelObject = null;
             headerIconRect = null;
             currentProjectObject = null;
+            if (rootCanvasGroup != null)
+            {
+                rootCanvasGroup.blocksRaycasts = true;
+            }
+            rootCanvasGroup = null;
+            cachedHudCamera = null;
         }
 
         public static void HandleSceneChanged(Scene newScene)
         {
             if (Mod.SceneNotPlayable())
             {
+                OutlinerSaveHelper.ResetForUnplayableScene();
                 ClearUI();
                 return;
             }
@@ -87,6 +98,7 @@ namespace OutlinerSpace
             if (currentProjectObject != null && currentProjectObject.scene == newScene)
             {
                 SetProjectVisible(!StatMaster.levelSimulating);
+                OutlinerSaveHelper.ScheduleSceneAutoRestore();
                 ListController.RequestRebuild();
                 GroupListController.RequestRebuild();
                 GroupActionController.ForceRefreshButtonLabel();
@@ -95,6 +107,7 @@ namespace OutlinerSpace
 
             ClearUI();
             LoadUI();
+            OutlinerSaveHelper.ScheduleSceneAutoRestore();
         }
 
         public static void LoadUI()
@@ -143,6 +156,14 @@ namespace OutlinerSpace
                 }
 
                 currentProjectObject = project.gameObject;
+
+                rootCanvasGroup = currentProjectObject.GetComponent<CanvasGroup>();
+                if (rootCanvasGroup == null)
+                {
+                    rootCanvasGroup = currentProjectObject.AddComponent<CanvasGroup>();
+                }
+                rootCanvasGroup.blocksRaycasts = true;
+                cachedHudCamera = null;
 
                 if (hudParent != null)
                 {
@@ -367,6 +388,94 @@ namespace OutlinerSpace
                 if (string.Equals(children[i].name, targetName, StringComparison.OrdinalIgnoreCase))
                 {
                     return children[i];
+                }
+            }
+            return null;
+        }
+
+        public static void UpdateInputBlocking()
+        {
+            if (currentProjectObject == null || !currentProjectObject.activeInHierarchy) return;
+
+            // InputField 以外の Outliner ボタンに残った uGUI フォーカスを解除（Enter / Space 誤爆防止）
+            if (EventSystem.current != null && !Input.GetMouseButton(0))
+            {
+                GameObject selectedObj = EventSystem.current.currentSelectedGameObject;
+                if (selectedObj != null &&
+                    selectedObj.transform.IsChildOf(currentProjectObject.transform) &&
+                    selectedObj.GetComponent<InputField>() == null)
+                {
+                    EventSystem.current.SetSelectedGameObject(null);
+                }
+            }
+
+            // Besiege 本体のセーブ／ロード画面などネイティブ HUD が手前にある間のクリック貫通を遮断
+            if (rootCanvasGroup != null)
+            {
+                bool blocked = !DragDropHelper.IsDragging && IsPointerOverNativeHudInFront();
+                if (rootCanvasGroup.blocksRaycasts == blocked)
+                {
+                    rootCanvasGroup.blocksRaycasts = !blocked;
+                }
+            }
+        }
+
+        private static bool IsPointerOverNativeHudInFront()
+        {
+            if (currentProjectObject == null) return false;
+
+            int hudLayer = currentProjectObject.layer;
+            int hudLayerBit = 1 << hudLayer;
+            Camera myHudCam = GetHudCamera(hudLayerBit);
+            float myCamDepth = (myHudCam != null) ? myHudCam.depth : 0f;
+
+            Camera[] cams = Camera.allCameras;
+            for (int i = 0; i < cams.Length; i++)
+            {
+                Camera cam = cams[i];
+                if (cam == null || !cam.enabled) continue;
+                if ((cam.cullingMask & hudLayerBit) == 0) continue;
+
+                Ray ray = cam.ScreenPointToRay(Input.mousePosition);
+                RaycastHit[] hits = Physics.RaycastAll(ray, 1000f, cam.cullingMask);
+                if (hits == null || hits.Length == 0) continue;
+
+                float outlinerDist = Vector3.Dot(
+                    currentProjectObject.transform.position - cam.transform.position,
+                    cam.transform.forward
+                );
+
+                for (int j = 0; j < hits.Length; j++)
+                {
+                    Collider col = hits[j].collider;
+                    if (col == null) continue;
+                    if (col.transform.IsChildOf(currentProjectObject.transform)) continue;
+
+                    if (cam.depth > myCamDepth || hits[j].distance <= outlinerDist + 0.1f)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static Camera GetHudCamera(int hudLayerBit)
+        {
+            if (cachedHudCamera != null && cachedHudCamera.enabled)
+            {
+                return cachedHudCamera;
+            }
+
+            Camera[] cams = Camera.allCameras;
+            for (int i = 0; i < cams.Length; i++)
+            {
+                Camera cam = cams[i];
+                if (cam != null && cam.enabled && (cam.cullingMask & hudLayerBit) != 0)
+                {
+                    cachedHudCamera = cam;
+                    return cam;
                 }
             }
             return null;

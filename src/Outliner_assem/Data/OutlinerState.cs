@@ -16,6 +16,7 @@ namespace OutlinerSpace
         public int Depth;
         public string ParentFolderId;
         public int IndexInParent;
+        public bool ContainsCoreBlock;
         public OutlinerFolderData Folder;
         public List<BlockBehaviour> BlockEntry;
         public int PlacementIndex;
@@ -61,6 +62,127 @@ namespace OutlinerSpace
         }
 
         // ------------------------------------------------------------------
+        // コアブロック先頭正規化（フォルダ格納を許可しつつ物理先頭を維持）
+        // ------------------------------------------------------------------
+
+        public static Guid FindPrimaryCoreGuid(List<List<BlockBehaviour>> logicalEntries)
+        {
+            if (logicalEntries == null) return Guid.Empty;
+
+            for (int i = 0; i < logicalEntries.Count; i++)
+            {
+                List<BlockBehaviour> entry = logicalEntries[i];
+                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
+
+                if (entry[0].BlockID == 0 && entry[0].Guid != Guid.Empty)
+                {
+                    return entry[0].Guid;
+                }
+            }
+            return Guid.Empty;
+        }
+
+        /// <summary>
+        /// コアブロックを所属フォルダ（またはルート）の先頭に置き、
+        /// その親フォルダの祖先チェーンもルートまで各階層の先頭に揃える。
+        /// これにより BuildingBlocks[0] を動かさずにコアブロックを任意の階層フォルダへ入れられる。
+        /// </summary>
+        public static void NormalizeCoreAtTreeFront(OutlinerMachineData data, Guid coreGuid)
+        {
+            if (data == null || coreGuid == Guid.Empty) return;
+
+            string coreParentId = null;
+            foreach (KeyValuePair<string, List<OutlinerChildRef>> pair in data.ChildrenByParent)
+            {
+                List<OutlinerChildRef> list = pair.Value;
+                if (list == null) continue;
+
+                for (int i = list.Count - 1; i >= 0; i--)
+                {
+                    OutlinerChildRef item = list[i];
+                    if (item != null && !item.IsFolder && item.BlockGuid == coreGuid)
+                    {
+                        if (coreParentId == null)
+                        {
+                            coreParentId = pair.Key;
+                        }
+                        list.RemoveAt(i);
+                    }
+                }
+            }
+
+            if (string.IsNullOrEmpty(coreParentId) || !HasFolderInData(data, coreParentId))
+            {
+                coreParentId = "";
+            }
+
+            OutlinerChildRef coreRef = new OutlinerChildRef();
+            coreRef.IsFolder = false;
+            coreRef.BlockGuid = coreGuid;
+            data.GetOrCreateChildren(coreParentId).Insert(0, coreRef);
+
+            string currentFolder = coreParentId;
+            HashSet<string> visited = new HashSet<string>();
+            int guard = 0;
+
+            while (!string.IsNullOrEmpty(currentFolder) && guard < 128)
+            {
+                guard++;
+                if (!visited.Add(currentFolder)) break;
+
+                string foundParent = null;
+                OutlinerChildRef foundRef = null;
+
+                foreach (KeyValuePair<string, List<OutlinerChildRef>> pair in data.ChildrenByParent)
+                {
+                    List<OutlinerChildRef> list = pair.Value;
+                    if (list == null) continue;
+
+                    for (int i = list.Count - 1; i >= 0; i--)
+                    {
+                        OutlinerChildRef item = list[i];
+                        if (item != null && item.IsFolder && item.FolderId == currentFolder)
+                        {
+                            if (foundParent == null)
+                            {
+                                foundParent = pair.Key;
+                                foundRef = item;
+                            }
+                            list.RemoveAt(i);
+                        }
+                    }
+                }
+
+                if (foundParent == null)
+                {
+                    foundParent = "";
+                    foundRef = new OutlinerChildRef();
+                    foundRef.IsFolder = true;
+                    foundRef.FolderId = currentFolder;
+                }
+
+                data.GetOrCreateChildren(foundParent).Insert(0, foundRef);
+                currentFolder = foundParent;
+            }
+        }
+
+        private static bool HasFolderInData(OutlinerMachineData data, string folderId)
+        {
+            if (data == null || string.IsNullOrEmpty(folderId)) return false;
+
+            List<OutlinerFolderData> folders = data.Folders;
+            for (int i = 0; i < folders.Count; i++)
+            {
+                OutlinerFolderData f = folders[i];
+                if (f != null && f.Id == folderId)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // ------------------------------------------------------------------
         // 階層フォルダ操作・ドラッグ移動
         // ------------------------------------------------------------------
 
@@ -86,6 +208,7 @@ namespace OutlinerSpace
             List<BlockBehaviour> allBlocks)
         {
             List<List<BlockBehaviour>> logicalEntries = BlockSelectionHelper.BuildLogicalEntries(allBlocks);
+            Guid primaryCoreGuid = FindPrimaryCoreGuid(logicalEntries);
             EnsureHierarchySynced(logicalEntries);
 
             OutlinerFolderData folder = new OutlinerFolderData();
@@ -99,18 +222,18 @@ namespace OutlinerSpace
             {
                 explicitParent.IsExpanded = true;
                 CurrentData.AddChildFolder(explicitParent.Id, folder.Id);
+                NormalizeCoreAtTreeFront(CurrentData, primaryCoreGuid);
                 MarkDirty();
                 return folder;
             }
 
-            HashSet<Guid> coreGuids = CollectCoreBlockGuids(logicalEntries);
             List<Guid> movableGuids = new List<Guid>();
             if (memberGuids != null)
             {
                 for (int i = 0; i < memberGuids.Count; i++)
                 {
                     Guid g = memberGuids[i];
-                    if (g != Guid.Empty && !coreGuids.Contains(g) && !movableGuids.Contains(g))
+                    if (g != Guid.Empty && !movableGuids.Contains(g))
                     {
                         movableGuids.Add(g);
                     }
@@ -120,6 +243,7 @@ namespace OutlinerSpace
             if (movableGuids.Count == 0)
             {
                 CurrentData.AddChildFolder("", folder.Id);
+                NormalizeCoreAtTreeFront(CurrentData, primaryCoreGuid);
                 MarkDirty();
                 return folder;
             }
@@ -168,6 +292,7 @@ namespace OutlinerSpace
                 CurrentData.AddChildBlock(folder.Id, movableGuids[i]);
             }
 
+            NormalizeCoreAtTreeFront(CurrentData, primaryCoreGuid);
             MarkDirty();
             return folder;
         }
@@ -209,9 +334,6 @@ namespace OutlinerSpace
             return true;
         }
 
-        /// <summary>
-        /// ドラッグ中のフォルダ群を targetParentId 配下へ入れられるか判定する（循環防止）
-        /// </summary>
         public static bool CanDropIntoHierarchyParent(HashSet<string> movingFolderIds, string targetParentId)
         {
             if (string.IsNullOrEmpty(targetParentId)) return true;
@@ -225,18 +347,12 @@ namespace OutlinerSpace
             return !HasAncestorInSet(targetParentId, movingFolderIds, parentByFolder);
         }
 
-        /// <summary>
-        /// 選択中のフォルダ・ブロックから、重複・コアブロック・親フォルダ配下の重複子を除外した実移動対象を返す
-        /// </summary>
         public static List<OutlinerChildRef> FilterEffectiveHierarchyMoves(
             List<OutlinerChildRef> rawItems,
             List<BlockBehaviour> allBlocks)
         {
             List<OutlinerChildRef> result = new List<OutlinerChildRef>();
             if (rawItems == null || rawItems.Count == 0) return result;
-
-            List<List<BlockBehaviour>> logicalEntries = BlockSelectionHelper.BuildLogicalEntries(allBlocks);
-            HashSet<Guid> coreGuids = CollectCoreBlockGuids(logicalEntries);
 
             Dictionary<string, string> parentByFolder;
             Dictionary<Guid, string> parentByBlock;
@@ -288,7 +404,7 @@ namespace OutlinerSpace
                 else
                 {
                     Guid guid = item.BlockGuid;
-                    if (guid == Guid.Empty || coreGuids.Contains(guid) || addedBlocks.Contains(guid))
+                    if (guid == Guid.Empty || addedBlocks.Contains(guid))
                     {
                         continue;
                     }
@@ -312,9 +428,6 @@ namespace OutlinerSpace
             return result;
         }
 
-        /// <summary>
-        /// 階層ツリー上でアイテム群を指定親・指定位置へ移動する（本体の設置順は変更しない）
-        /// </summary>
         public static bool MoveHierarchyItems(
             List<OutlinerChildRef> rawItems,
             string targetParentId,
@@ -326,6 +439,7 @@ namespace OutlinerSpace
             if (targetParentId == null) targetParentId = "";
 
             List<List<BlockBehaviour>> logicalEntries = BlockSelectionHelper.BuildLogicalEntries(allBlocks);
+            Guid primaryCoreGuid = FindPrimaryCoreGuid(logicalEntries);
             EnsureHierarchySynced(logicalEntries);
 
             List<OutlinerChildRef> effectiveMoves = FilterEffectiveHierarchyMoves(rawItems, allBlocks);
@@ -385,17 +499,6 @@ namespace OutlinerSpace
             if (insertIndex < 0) insertIndex = 0;
             if (insertIndex > targetList.Count) insertIndex = targetList.Count;
 
-            // ルート先頭のスタートブロックより上へは挿入させない
-            if (string.IsNullOrEmpty(targetParentId) && targetList.Count > 0)
-            {
-                HashSet<Guid> coreGuids = CollectCoreBlockGuids(logicalEntries);
-                OutlinerChildRef first = targetList[0];
-                if (first != null && !first.IsFolder && coreGuids.Contains(first.BlockGuid) && insertIndex == 0)
-                {
-                    insertIndex = 1;
-                }
-            }
-
             for (int i = 0; i < effectiveMoves.Count; i++)
             {
                 targetList.Insert(insertIndex + i, effectiveMoves[i]);
@@ -410,15 +513,18 @@ namespace OutlinerSpace
                 }
             }
 
+            // コアブロックをフォルダに入れたまま物理先頭（Index 0）を維持する
+            NormalizeCoreAtTreeFront(CurrentData, primaryCoreGuid);
+
             MarkDirty();
             return true;
         }
 
         public static List<ResolvedHierarchyRow> BuildResolvedHierarchy(List<BlockBehaviour> allBlocks)
         {
-
             List<ResolvedHierarchyRow> rows = new List<ResolvedHierarchyRow>();
             List<List<BlockBehaviour>> logicalEntries = BlockSelectionHelper.BuildLogicalEntries(allBlocks);
+            Guid primaryCoreGuid = FindPrimaryCoreGuid(logicalEntries);
 
             Dictionary<Guid, List<BlockBehaviour>> entryByGuid = new Dictionary<Guid, List<BlockBehaviour>>();
             Dictionary<Guid, int> placementByGuid = new Dictionary<Guid, int>();
@@ -457,6 +563,7 @@ namespace OutlinerSpace
                 "",
                 0,
                 true,
+                primaryCoreGuid,
                 folderMap,
                 entryByGuid,
                 placementByGuid,
@@ -469,9 +576,6 @@ namespace OutlinerSpace
             return rows;
         }
 
-        /// <summary>
-        /// 階層ツリーの全ブロックを、フォルダの開閉状態に関係なく深さ優先順でフラット展開して返す（本体設置順の同期用）
-        /// </summary>
         public static List<List<BlockBehaviour>> BuildFlattenedHierarchyEntries(List<BlockBehaviour> allBlocks)
         {
             List<List<BlockBehaviour>> result = new List<List<BlockBehaviour>>();
@@ -576,10 +680,11 @@ namespace OutlinerSpace
             }
         }
 
-        private static void CollectHierarchyRows(
+        private static bool CollectHierarchyRows(
             string parentId,
             int depth,
             bool isVisibleBranch,
+            Guid primaryCoreGuid,
             Dictionary<string, OutlinerFolderData> folderMap,
             Dictionary<Guid, List<BlockBehaviour>> entryByGuid,
             Dictionary<Guid, int> placementByGuid,
@@ -591,8 +696,10 @@ namespace OutlinerSpace
             List<OutlinerChildRef> children;
             if (!CurrentData.ChildrenByParent.TryGetValue(parentId, out children) || children == null)
             {
-                return;
+                return false;
             }
+
+            bool branchHasCore = false;
 
             for (int i = 0; i < children.Count; i++)
             {
@@ -626,10 +733,11 @@ namespace OutlinerSpace
                         rows.Add(folderRow);
                     }
 
-                    CollectHierarchyRows(
+                    bool childHasCore = CollectHierarchyRows(
                         folder.Id,
                         depth + 1,
                         isVisibleBranch && folder.IsExpanded,
+                        primaryCoreGuid,
                         folderMap,
                         entryByGuid,
                         placementByGuid,
@@ -638,6 +746,9 @@ namespace OutlinerSpace
                         rows,
                         folderRow.DescendantEntries
                     );
+
+                    folderRow.ContainsCoreBlock = childHasCore;
+                    if (childHasCore) branchHasCore = true;
 
                     for (int k = 0; k < folderRow.DescendantEntries.Count; k++)
                     {
@@ -661,6 +772,9 @@ namespace OutlinerSpace
                     visitedBlocks.Add(blockGuid);
                     parentDescendants.Add(entry);
 
+                    bool isPrimaryCore = (primaryCoreGuid != Guid.Empty && blockGuid == primaryCoreGuid);
+                    if (isPrimaryCore) branchHasCore = true;
+
                     if (isVisibleBranch)
                     {
                         ResolvedHierarchyRow blockRow = new ResolvedHierarchyRow();
@@ -668,12 +782,15 @@ namespace OutlinerSpace
                         blockRow.Depth = depth;
                         blockRow.ParentFolderId = parentId;
                         blockRow.IndexInParent = i;
+                        blockRow.ContainsCoreBlock = isPrimaryCore;
                         blockRow.BlockEntry = entry;
                         blockRow.PlacementIndex = placementByGuid[blockGuid];
                         rows.Add(blockRow);
                     }
                 }
             }
+
+            return branchHasCore;
         }
 
         private static void BuildParentMaps(
@@ -763,22 +880,14 @@ namespace OutlinerSpace
 
             List<OutlinerChildRef> rootChildren = CurrentData.GetOrCreateChildren("");
 
-            Guid primaryCoreGuid = Guid.Empty;
+            Guid primaryCoreGuid = FindPrimaryCoreGuid(logicalEntries);
             for (int i = 0; i < logicalEntries.Count; i++)
             {
                 List<BlockBehaviour> entry = logicalEntries[i];
                 if (entry == null || entry.Count == 0 || entry[0] == null) continue;
 
-                BlockBehaviour rep = entry[0];
-                Guid repGuid = rep.Guid;
-                if (repGuid == Guid.Empty) continue;
-
-                if (primaryCoreGuid == Guid.Empty && rep.BlockID == 0)
-                {
-                    primaryCoreGuid = repGuid;
-                }
-
-                if (registeredBlocks.Contains(repGuid)) continue;
+                Guid repGuid = entry[0].Guid;
+                if (repGuid == Guid.Empty || registeredBlocks.Contains(repGuid)) continue;
 
                 registeredBlocks.Add(repGuid);
                 OutlinerChildRef blockRef = new OutlinerChildRef();
@@ -795,37 +904,6 @@ namespace OutlinerSpace
                 }
             }
 
-            if (primaryCoreGuid != Guid.Empty)
-            {
-                bool alreadyAtRootTop = (rootChildren.Count > 0 &&
-                    rootChildren[0] != null &&
-                    !rootChildren[0].IsFolder &&
-                    rootChildren[0].BlockGuid == primaryCoreGuid);
-
-                if (!alreadyAtRootTop)
-                {
-                    foreach (KeyValuePair<string, List<OutlinerChildRef>> pair in CurrentData.ChildrenByParent)
-                    {
-                        List<OutlinerChildRef> list = pair.Value;
-                        if (list == null) continue;
-
-                        for (int i = list.Count - 1; i >= 0; i--)
-                        {
-                            OutlinerChildRef item = list[i];
-                            if (item != null && !item.IsFolder && item.BlockGuid == primaryCoreGuid)
-                            {
-                                list.RemoveAt(i);
-                            }
-                        }
-                    }
-
-                    OutlinerChildRef coreRef = new OutlinerChildRef();
-                    coreRef.IsFolder = false;
-                    coreRef.BlockGuid = primaryCoreGuid;
-                    rootChildren.Insert(0, coreRef);
-                }
-            }
-
             List<OutlinerFolderData> folders = CurrentData.Folders;
             for (int i = 0; i < folders.Count; i++)
             {
@@ -836,6 +914,8 @@ namespace OutlinerSpace
                 referencedFolders.Add(f.Id);
                 CurrentData.AddChildFolder("", f.Id);
             }
+
+            NormalizeCoreAtTreeFront(CurrentData, primaryCoreGuid);
         }
 
         private static bool DeleteFolderInternal(string folderId)
@@ -927,22 +1007,6 @@ namespace OutlinerSpace
             parentId = "";
             index = -1;
             return false;
-        }
-
-        private static HashSet<Guid> CollectCoreBlockGuids(List<List<BlockBehaviour>> logicalEntries)
-        {
-            HashSet<Guid> coreGuids = new HashSet<Guid>();
-            for (int i = 0; i < logicalEntries.Count; i++)
-            {
-                List<BlockBehaviour> entry = logicalEntries[i];
-                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
-
-                if (entry[0].BlockID == 0 && entry[0].Guid != Guid.Empty)
-                {
-                    coreGuids.Add(entry[0].Guid);
-                }
-            }
-            return coreGuids;
         }
 
         private static string GenerateNextFolderName()
@@ -1091,9 +1155,6 @@ namespace OutlinerSpace
             return true;
         }
 
-        /// <summary>
-        /// ユーザーグループの表示順を並び替える
-        /// </summary>
         public static bool ReorderUserGroups(List<string> groupIdsToMove, int targetUserGroupIndex)
         {
             if (groupIdsToMove == null || groupIdsToMove.Count == 0) return false;
@@ -1150,9 +1211,6 @@ namespace OutlinerSpace
             return true;
         }
 
-        /// <summary>
-        /// グループ間でブロックを移動・並び替えする（ungrouped へのドロップ時は元グループから除外）
-        /// </summary>
         public static bool MoveBlocksInGroups(
             List<Guid> blockGuidsToMove,
             string sourceGroupId,
@@ -1176,7 +1234,6 @@ namespace OutlinerSpace
 
             HashSet<Guid> moveSet = new HashSet<Guid>(uniqueMoves);
 
-            // ungrouped へのドロップ：元がユーザーグループなら除外する
             if (targetGroupId == UNGROUPED_GROUP_ID)
             {
                 OutlinerGroupData src = FindUserGroupById(sourceGroupId);
@@ -1202,7 +1259,6 @@ namespace OutlinerSpace
             OutlinerGroupData targetGroup = FindUserGroupById(targetGroupId);
             if (targetGroup == null) return false;
 
-            // 別ユーザーグループからの移動なら元グループから外す
             if (!string.IsNullOrEmpty(sourceGroupId) && sourceGroupId != targetGroupId)
             {
                 OutlinerGroupData srcGroup = FindUserGroupById(sourceGroupId);
@@ -1218,7 +1274,6 @@ namespace OutlinerSpace
                 }
             }
 
-            // 挿入位置を算出（anchorGuid 未指定時は末尾）
             int insertIndex = targetGroup.BlockGuids.Count;
             if (anchorGuid != Guid.Empty)
             {
@@ -1229,7 +1284,6 @@ namespace OutlinerSpace
                 }
             }
 
-            // 移動先グループ内に既に含まれている分を一度除去して位置を補正
             for (int i = targetGroup.BlockGuids.Count - 1; i >= 0; i--)
             {
                 if (moveSet.Contains(targetGroup.BlockGuids[i]))

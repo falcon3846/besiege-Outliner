@@ -17,7 +17,7 @@ namespace OutlinerSpace
         public string Name;
         public List<Guid> BlockGuids = new List<Guid>();
 
-        // 実行時専用（保存対象外）
+        // 実行時専用（IsVirtual は保存対象外）
         public bool IsExpanded = true;
         public bool IsVirtual = false;
     }
@@ -35,14 +35,9 @@ namespace OutlinerSpace
         public string MachineName = "";
         public Guid CoreGuid = Guid.Empty;
 
-        // 階層モード：フォルダ定義（親子関係は ChildrenByParent のみで保持）
         public List<OutlinerFolderData> Folders = new List<OutlinerFolderData>();
-
-        // 階層モード：親フォルダID（ルートは ""）ごとの子要素の並び順
         public Dictionary<string, List<OutlinerChildRef>> ChildrenByParent =
             new Dictionary<string, List<OutlinerChildRef>>();
-
-        // グループモード：ユーザー作成グループ一覧（重複所属可・1階層）
         public List<OutlinerGroupData> Groups = new List<OutlinerGroupData>();
 
         public void AddChildFolder(string parentId, string childFolderId)
@@ -116,7 +111,10 @@ namespace OutlinerSpace
                 OutlinerGroupData g = Groups[i];
                 if (g == null || g.IsVirtual) continue;
 
-                sb.AppendLine("GROUP|" + Escape(g.Id) + "|" + Escape(g.Name));
+                sb.AppendLine(
+                    "GROUP|" + Escape(g.Id) + "|" + Escape(g.Name) + "|" +
+                    (g.IsExpanded ? "1" : "0")
+                );
                 for (int j = 0; j < g.BlockGuids.Count; j++)
                 {
                     sb.AppendLine("GMEMBER|" + Escape(g.Id) + "|" + g.BlockGuids[j].ToString());
@@ -184,6 +182,10 @@ namespace OutlinerSpace
                     OutlinerGroupData g = new OutlinerGroupData();
                     g.Id = Unescape(cols[1]);
                     g.Name = Unescape(cols[2]);
+                    if (cols.Length >= 4)
+                    {
+                        g.IsExpanded = (cols[3] == "1");
+                    }
                     data.Groups.Add(g);
                     if (!groupMap.ContainsKey(g.Id))
                     {

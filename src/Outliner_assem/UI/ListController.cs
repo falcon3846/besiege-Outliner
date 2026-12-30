@@ -54,6 +54,7 @@ namespace OutlinerSpace
             public string FolderId;
             public Guid RepGuid;
             public bool IsCoreBlock;
+            public bool ContainsCoreBlock;
             public bool IsExpanded;
             public string ParentFolderId;
             public int IndexInParent;
@@ -78,6 +79,7 @@ namespace OutlinerSpace
 
         // ドラッグ状態
         private static bool isDragging = false;
+        private static bool draggedContainsCore = false;
         private static readonly List<OutlinerChildRef> draggedItems = new List<OutlinerChildRef>();
         private static readonly HashSet<string> draggedFolderIds = new HashSet<string>();
         private static readonly HashSet<Guid> draggedBlockGuids = new HashSet<Guid>();
@@ -268,6 +270,7 @@ namespace OutlinerSpace
                     meta.RowObject = folderObj;
                     meta.IsFolder = true;
                     meta.FolderId = folder.Id;
+                    meta.ContainsCoreBlock = row.ContainsCoreBlock;
                     meta.IsExpanded = folder.IsExpanded;
                     meta.ParentFolderId = (row.ParentFolderId != null) ? row.ParentFolderId : "";
                     meta.IndexInParent = row.IndexInParent;
@@ -389,7 +392,8 @@ namespace OutlinerSpace
                     meta.RowObject = blockObj;
                     meta.IsFolder = false;
                     meta.RepGuid = rep.Guid;
-                    meta.IsCoreBlock = (rep.BlockID == 0);
+                    meta.IsCoreBlock = row.ContainsCoreBlock;
+                    meta.ContainsCoreBlock = row.ContainsCoreBlock;
                     meta.ParentFolderId = (row.ParentFolderId != null) ? row.ParentFolderId : "";
                     meta.IndexInParent = row.IndexInParent;
                     meta.Depth = row.Depth;
@@ -472,7 +476,7 @@ namespace OutlinerSpace
             if (machine == null || machine.BuildingBlocks == null) return;
 
             DragRowMeta grabbed = dragRows[rowIndex];
-            if (grabbed == null || grabbed.IsCoreBlock) return;
+            if (grabbed == null) return;
 
             List<Guid> selectedGuids = BlockSelectionHelper.GetSelectedLogicalRepGuids();
             HashSet<Guid> selectedGuidSet = new HashSet<Guid>(selectedGuids);
@@ -485,11 +489,10 @@ namespace OutlinerSpace
             List<OutlinerChildRef> rawItems = new List<OutlinerChildRef>();
             if (grabbedIsSelected)
             {
-                // 表示順を保って選択中アイテムを収集
                 for (int i = 0; i < dragRows.Count; i++)
                 {
                     DragRowMeta m = dragRows[i];
-                    if (m == null || m.IsCoreBlock) continue;
+                    if (m == null) continue;
 
                     if (m.IsFolder && BlockSelectionHelper.IsFolderSelected(m.FolderId))
                     {
@@ -507,7 +510,6 @@ namespace OutlinerSpace
                     }
                 }
 
-                // 折りたたみ内など未表示の選択項目も補完
                 for (int i = 0; i < selectedFolders.Count; i++)
                 {
                     OutlinerChildRef fRef = new OutlinerChildRef();
@@ -548,6 +550,19 @@ namespace OutlinerSpace
                 else
                 {
                     draggedBlockGuids.Add(effective[i].BlockGuid);
+                }
+            }
+
+            draggedContainsCore = false;
+            for (int i = 0; i < dragRows.Count; i++)
+            {
+                DragRowMeta m = dragRows[i];
+                if (m == null || !m.ContainsCoreBlock) continue;
+
+                if (m.IsFolder ? draggedFolderIds.Contains(m.FolderId) : draggedBlockGuids.Contains(m.RepGuid))
+                {
+                    draggedContainsCore = true;
+                    break;
                 }
             }
 
@@ -609,6 +624,7 @@ namespace OutlinerSpace
             }
 
             isDragging = false;
+            draggedContainsCore = false;
             hasValidDrop = false;
             dropIntoFolder = false;
             dropTargetParentId = "";
@@ -684,7 +700,6 @@ namespace OutlinerSpace
 
             if (hitRow == null)
             {
-                // 最下部余白：ルート末尾へ移動
                 DragRowMeta last = dragRows[dragRows.Count - 1];
                 candidateParentId = "";
                 candidateIndex = OutlinerState.CurrentData.GetOrCreateChildren("").Count;
@@ -700,6 +715,12 @@ namespace OutlinerSpace
                 {
                     if (rel < 0.25f)
                     {
+                        // コア内包フォルダの直上へは非コア項目を挿入不可
+                        if (!draggedContainsCore && hitRow.ContainsCoreBlock)
+                        {
+                            DragDropHelper.HideInsertLine(insertLineRect);
+                            return;
+                        }
                         candidateParentId = hitRow.ParentFolderId;
                         candidateIndex = hitRow.IndexInParent;
                         lineY = hitRow.TopY - halfSpacing;
@@ -713,7 +734,6 @@ namespace OutlinerSpace
                     }
                     else if (hitRow.IsExpanded)
                     {
-                        // 展開中フォルダの直下は先頭子として格納
                         candidateParentId = hitRow.FolderId;
                         candidateIndex = 0;
                         lineY = hitRow.BottomY + halfSpacing;
@@ -729,10 +749,10 @@ namespace OutlinerSpace
                 }
                 else
                 {
-                    if (hitRow.IsCoreBlock && string.IsNullOrEmpty(hitRow.ParentFolderId) && rel < 0.5f)
+                    if (!draggedContainsCore && hitRow.IsCoreBlock && rel < 0.5f)
                     {
-                        // スタートブロックの上には入れず直下へ補正
-                        candidateParentId = "";
+                        // コアブロックの上には入れず直下へ補正
+                        candidateParentId = hitRow.ParentFolderId;
                         candidateIndex = hitRow.IndexInParent + 1;
                         lineY = hitRow.BottomY + halfSpacing;
                         lineIndent = hitRow.IndentX;

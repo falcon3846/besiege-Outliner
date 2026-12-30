@@ -18,10 +18,12 @@ namespace OutlinerSpace
                 return;
             }
 
+            UIController.UpdateInputBlocking();
             CameraHelper.Tick();
 
             if (Mod.CanUseMod())
             {
+                OutlinerSaveHelper.Tick();
                 BlockSelectionHelper.SyncExternalSelection();
             }
 

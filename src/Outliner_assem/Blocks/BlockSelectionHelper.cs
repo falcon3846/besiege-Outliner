@@ -66,10 +66,11 @@ namespace OutlinerSpace
         {
             get
             {
-                if (string.IsNullOrEmpty(lastSelectedUserGroupId)) return "";
-                if (OutlinerState.FindUserGroupById(lastSelectedUserGroupId) == null)
+                if (string.IsNullOrEmpty(lastSelectedUserGroupId) ||
+                    !selectedGroupIds.Contains(lastSelectedUserGroupId) ||
+                    OutlinerState.FindUserGroupById(lastSelectedUserGroupId) == null)
                 {
-                    lastSelectedUserGroupId = "";
+                    lastSelectedUserGroupId = FindLastSelectedUserGroupInList();
                 }
                 return lastSelectedUserGroupId;
             }
@@ -79,10 +80,11 @@ namespace OutlinerSpace
         {
             get
             {
-                if (string.IsNullOrEmpty(lastSelectedFolderId)) return "";
-                if (OutlinerState.FindFolderById(lastSelectedFolderId) == null)
+                if (string.IsNullOrEmpty(lastSelectedFolderId) ||
+                    !selectedFolderIds.Contains(lastSelectedFolderId) ||
+                    OutlinerState.FindFolderById(lastSelectedFolderId) == null)
                 {
-                    lastSelectedFolderId = "";
+                    lastSelectedFolderId = FindLastSelectedFolderInList();
                 }
                 return lastSelectedFolderId;
             }
@@ -1310,5 +1312,19 @@ namespace OutlinerSpace
             CaptureCurrentSelectionInto(copy);
             return copy;
         }
+        public static void ClearAllState()
+        {
+            lastObservedSelection.Clear();
+            selectedGroupIds.Clear();
+            selectedFolderIds.Clear();
+            lastSelectedUserGroupId = "";
+            lastSelectedFolderId = "";
+            ResetShiftBase();
+            ClearAnchor();
+            selectionVersion++;
+        }
+
     }
+
+
 }
