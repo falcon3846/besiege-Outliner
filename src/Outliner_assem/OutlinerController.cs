@@ -40,6 +40,10 @@ namespace OutlinerSpace
             {
                 GroupListController.Tick();
             }
+            else if (TabController.CurrentTab == TabType.Sort)
+            {
+                SortListController.Tick();
+            }
         }
 
         private void LateUpdate()

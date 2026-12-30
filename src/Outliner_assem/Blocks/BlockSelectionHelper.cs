@@ -11,7 +11,18 @@ namespace OutlinerSpace
         HierarchyRow,
         HierarchyFolder,
         GroupHeader,
-        GroupMember
+        GroupMember,
+        SortHeader,
+        SortMember
+    }
+
+    public class SortSelectableRow
+    {
+        public bool IsBucketHeader;
+        public string BucketKey;
+        public Guid RepGuid;
+        public List<BlockBehaviour> Blocks;
+        public List<List<BlockBehaviour>> MemberEntries;
     }
 
     public class OutlinerSelectableRow
@@ -45,6 +56,9 @@ namespace OutlinerSpace
         private static readonly List<string> shiftBaseGroupIds = new List<string>();
         private static readonly List<string> selectedFolderIds = new List<string>();
         private static readonly List<string> shiftBaseFolderIds = new List<string>();
+        private static readonly List<string> selectedSortBucketKeys = new List<string>();
+        private static readonly List<string> shiftBaseSortBucketKeys = new List<string>();
+        
 
         private static bool hasShiftBase = false;
         private static int selectionVersion = 0;
@@ -56,6 +70,7 @@ namespace OutlinerSpace
         private static BlockBehaviour anchorRawBlock = null;
         private static string lastSelectedUserGroupId = "";
         private static string lastSelectedFolderId = "";
+        private static string anchorSortBucketKey = "";
 
         public static int SelectionVersion
         {
@@ -361,6 +376,7 @@ namespace OutlinerSpace
                     lastObservedSelection.Clear();
                     selectedGroupIds.Clear();
                     selectedFolderIds.Clear();
+                    selectedSortBucketKeys.Clear();
                     ResetShiftBase();
                     ClearAnchor();
                     selectionVersion++;
@@ -397,6 +413,7 @@ namespace OutlinerSpace
             CopyListInto(current, lastObservedSelection);
             selectedGroupIds.Clear();
             selectedFolderIds.Clear();
+            selectedSortBucketKeys.Clear();
             ResetShiftBase();
             selectionVersion++;
 
@@ -523,6 +540,7 @@ namespace OutlinerSpace
             }
 
             selectedGroupIds.Clear();
+            selectedSortBucketKeys.Clear();
 
             if (IsShiftHeld())
             {
@@ -753,6 +771,7 @@ namespace OutlinerSpace
             }
 
             selectedFolderIds.Clear();
+            selectedSortBucketKeys.Clear();
 
             if (IsShiftHeld())
             {
@@ -1168,6 +1187,7 @@ namespace OutlinerSpace
             CaptureCurrentSelectionInto(shiftBaseSelection);
             CopyStringListInto(selectedGroupIds, shiftBaseGroupIds);
             CopyStringListInto(selectedFolderIds, shiftBaseFolderIds);
+            CopyStringListInto(selectedSortBucketKeys, shiftBaseSortBucketKeys);
             hasShiftBase = true;
         }
 
@@ -1177,6 +1197,7 @@ namespace OutlinerSpace
             shiftBaseSelection.Clear();
             shiftBaseGroupIds.Clear();
             shiftBaseFolderIds.Clear();
+            shiftBaseSortBucketKeys.Clear();
         }
 
         private static void SetBlockAnchor(OutlinerAnchorKind kind, string groupId, BlockBehaviour rep)
@@ -1211,6 +1232,7 @@ namespace OutlinerSpace
             anchorKind = OutlinerAnchorKind.None;
             anchorGroupId = "";
             anchorFolderId = "";
+            anchorSortBucketKey = "";
             anchorBlockGuid = Guid.Empty;
             anchorRawBlock = null;
         }
@@ -1317,11 +1339,320 @@ namespace OutlinerSpace
             lastObservedSelection.Clear();
             selectedGroupIds.Clear();
             selectedFolderIds.Clear();
+            selectedSortBucketKeys.Clear();
             lastSelectedUserGroupId = "";
             lastSelectedFolderId = "";
             ResetShiftBase();
             ClearAnchor();
             selectionVersion++;
+        }
+
+        public static bool IsSortBucketSelected(string bucketKey)
+        {
+            if (string.IsNullOrEmpty(bucketKey)) return false;
+            return selectedSortBucketKeys.Contains(bucketKey);
+        }
+
+        public static void ClearSortSelection()
+        {
+            selectedSortBucketKeys.Clear();
+            shiftBaseSortBucketKeys.Clear();
+            if (anchorKind == OutlinerAnchorKind.SortHeader || anchorKind == OutlinerAnchorKind.SortMember)
+            {
+                ClearAnchor();
+            }
+        }
+
+        public static void HandleSortListClick(int clickedIndex, List<SortSelectableRow> rows)
+        {
+            if (StatMaster.levelSimulating) return;
+            if (rows == null || clickedIndex < 0 || clickedIndex >= rows.Count) return;
+
+            SortSelectableRow clicked = rows[clickedIndex];
+            if (clicked == null) return;
+
+            if (!clicked.IsBucketHeader)
+            {
+                if (clicked.Blocks == null || clicked.Blocks.Count == 0 || clicked.Blocks[0] == null)
+                {
+                    return;
+                }
+                if (BlockVisibilityHelper.IsEntryHidden(clicked.Blocks))
+                {
+                    return;
+                }
+            }
+
+            selectedGroupIds.Clear();
+            selectedFolderIds.Clear();
+
+            if (IsShiftHeld())
+            {
+                int anchorIndex = FindSortAnchorIndex(rows);
+                if (anchorIndex >= 0)
+                {
+                    EnsureShiftBaseCaptured();
+                    List<BlockBehaviour> nextSelection = CopyNonNullList(shiftBaseSelection);
+                    CopyStringListInto(shiftBaseSortBucketKeys, selectedSortBucketKeys);
+
+                    int start = (anchorIndex < clickedIndex) ? anchorIndex : clickedIndex;
+                    int end = (anchorIndex > clickedIndex) ? anchorIndex : clickedIndex;
+                    bool bothHeaders = rows[anchorIndex].IsBucketHeader && clicked.IsBucketHeader;
+
+                    for (int i = start; i <= end; i++)
+                    {
+                        SortSelectableRow r = rows[i];
+                        if (r == null) continue;
+
+                        if (!r.IsBucketHeader)
+                        {
+                            AddUniqueVisibleBlocks(r.Blocks, nextSelection);
+                        }
+                        else if (bothHeaders || i == anchorIndex || i == clickedIndex)
+                        {
+                            AddSelectedSortBucketKey(r.BucketKey);
+                            AddUniqueVisibleGroupEntries(r.MemberEntries, nextSelection);
+                        }
+                    }
+
+                    SelectBlocks(nextSelection);
+                    return;
+                }
+            }
+
+            if (IsCtrlHeld())
+            {
+                ResetShiftBase();
+                List<BlockBehaviour> nextSelection = CopyCurrentSelection();
+
+                if (!clicked.IsBucketHeader)
+                {
+                    selectedSortBucketKeys.Clear();
+                    BlockBehaviour rep = clicked.Blocks[0];
+                    bool alreadySelected = nextSelection.Contains(rep);
+
+                    for (int i = 0; i < clicked.Blocks.Count; i++)
+                    {
+                        BlockBehaviour bb = clicked.Blocks[i];
+                        if (bb == null) continue;
+
+                        if (alreadySelected)
+                        {
+                            nextSelection.Remove(bb);
+                        }
+                        else if (!BlockVisibilityHelper.IsHidden(bb) && !nextSelection.Contains(bb))
+                        {
+                            nextSelection.Add(bb);
+                        }
+                    }
+
+                    SelectBlocks(nextSelection);
+
+                    if (!alreadySelected)
+                    {
+                        SetSortMemberAnchor(clicked.BucketKey, rep);
+                    }
+                    else if (anchorKind == OutlinerAnchorKind.SortMember &&
+                             anchorSortBucketKey == clicked.BucketKey &&
+                             anchorBlockGuid == rep.Guid)
+                    {
+                        ClearAnchor();
+                    }
+                }
+                else
+                {
+                    List<BlockBehaviour> visibleBlocks = new List<BlockBehaviour>();
+                    List<BlockBehaviour> visibleReps = new List<BlockBehaviour>();
+                    CollectVisibleGroupBlocks(clicked.MemberEntries, visibleBlocks, visibleReps);
+
+                    bool isMarked = selectedSortBucketKeys.Contains(clicked.BucketKey);
+                    bool allRepsSelected = (visibleReps.Count > 0);
+                    for (int i = 0; i < visibleReps.Count; i++)
+                    {
+                        if (!nextSelection.Contains(visibleReps[i]))
+                        {
+                            allRepsSelected = false;
+                            break;
+                        }
+                    }
+
+                    bool shouldDeselect = (visibleBlocks.Count == 0) ? isMarked : (isMarked || allRepsSelected);
+
+                    if (shouldDeselect)
+                    {
+                        selectedSortBucketKeys.Remove(clicked.BucketKey);
+                        for (int i = 0; i < visibleBlocks.Count; i++)
+                        {
+                            nextSelection.Remove(visibleBlocks[i]);
+                        }
+                        if (visibleBlocks.Count > 0)
+                        {
+                            SelectBlocks(nextSelection);
+                        }
+                        if (anchorKind == OutlinerAnchorKind.SortHeader &&
+                            anchorSortBucketKey == clicked.BucketKey)
+                        {
+                            ClearAnchor();
+                        }
+                    }
+                    else
+                    {
+                        AddSelectedSortBucketKey(clicked.BucketKey);
+                        for (int i = 0; i < visibleBlocks.Count; i++)
+                        {
+                            if (!nextSelection.Contains(visibleBlocks[i]))
+                            {
+                                nextSelection.Add(visibleBlocks[i]);
+                            }
+                        }
+                        if (visibleBlocks.Count > 0)
+                        {
+                            SelectBlocks(nextSelection);
+                        }
+                        SetSortHeaderAnchor(clicked.BucketKey);
+                    }
+                }
+                return;
+            }
+
+            ResetShiftBase();
+            List<BlockBehaviour> current = CopyCurrentSelection();
+            if (!clicked.IsBucketHeader)
+            {
+                selectedSortBucketKeys.Clear();
+
+                if (IsExactSelection(current, clicked.Blocks))
+                {
+                    ClearAnchor();
+                    SelectBlocks(null);
+                    return;
+                }
+
+                SetSortMemberAnchor(clicked.BucketKey, clicked.Blocks[0]);
+                SelectBlocks(clicked.Blocks);
+            }
+            else
+            {
+                List<BlockBehaviour> visibleBlocks = new List<BlockBehaviour>();
+                List<BlockBehaviour> unusedReps = new List<BlockBehaviour>();
+                CollectVisibleGroupBlocks(clicked.MemberEntries, visibleBlocks, unusedReps);
+
+                bool isOnlyThisSelected =
+                    (selectedSortBucketKeys.Count == 1 && selectedSortBucketKeys[0] == clicked.BucketKey);
+
+                if (visibleBlocks.Count == 0)
+                {
+                    if (isOnlyThisSelected && current.Count == 0)
+                    {
+                        selectedSortBucketKeys.Clear();
+                        ClearAnchor();
+                        return;
+                    }
+                    selectedSortBucketKeys.Clear();
+                    AddSelectedSortBucketKey(clicked.BucketKey);
+                    SetSortHeaderAnchor(clicked.BucketKey);
+                    SelectBlocks(null);
+                    return;
+                }
+
+                if ((isOnlyThisSelected || selectedSortBucketKeys.Count == 0) &&
+                    IsExactSelection(current, visibleBlocks))
+                {
+                    selectedSortBucketKeys.Clear();
+                    ClearAnchor();
+                    SelectBlocks(null);
+                    return;
+                }
+
+                selectedSortBucketKeys.Clear();
+                AddSelectedSortBucketKey(clicked.BucketKey);
+                SetSortHeaderAnchor(clicked.BucketKey);
+                SelectBlocks(visibleBlocks);
+            }
+        }
+
+        private static void AddSelectedSortBucketKey(string bucketKey)
+        {
+            if (string.IsNullOrEmpty(bucketKey)) return;
+            selectedSortBucketKeys.Remove(bucketKey);
+            selectedSortBucketKeys.Add(bucketKey);
+        }
+
+        private static int FindSortAnchorIndex(List<SortSelectableRow> rows)
+        {
+            if (anchorKind == OutlinerAnchorKind.None ||
+                anchorKind == OutlinerAnchorKind.GroupHeader ||
+                anchorKind == OutlinerAnchorKind.HierarchyFolder)
+            {
+                return -1;
+            }
+
+            if (anchorKind == OutlinerAnchorKind.SortHeader)
+            {
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    SortSelectableRow r = rows[i];
+                    if (r != null && r.IsBucketHeader && r.BucketKey == anchorSortBucketKey)
+                    {
+                        return i;
+                    }
+                }
+                return -1;
+            }
+
+            if (anchorKind == OutlinerAnchorKind.SortMember)
+            {
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    SortSelectableRow r = rows[i];
+                    if (r != null && !r.IsBucketHeader &&
+                        r.BucketKey == anchorSortBucketKey &&
+                        r.RepGuid == anchorBlockGuid)
+                    {
+                        return i;
+                    }
+                }
+                return -1;
+            }
+
+            for (int i = 0; i < rows.Count; i++)
+            {
+                SortSelectableRow r = rows[i];
+                if (r == null || r.IsBucketHeader) continue;
+
+                if (r.RepGuid == anchorBlockGuid)
+                {
+                    return i;
+                }
+                if (anchorKind == OutlinerAnchorKind.ExternalBlock &&
+                    anchorRawBlock != null &&
+                    r.Blocks != null &&
+                    r.Blocks.Contains(anchorRawBlock))
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private static void SetSortHeaderAnchor(string bucketKey)
+        {
+            anchorKind = OutlinerAnchorKind.SortHeader;
+            anchorGroupId = "";
+            anchorFolderId = "";
+            anchorSortBucketKey = (bucketKey != null) ? bucketKey : "";
+            anchorBlockGuid = Guid.Empty;
+            anchorRawBlock = null;
+        }
+
+        private static void SetSortMemberAnchor(string bucketKey, BlockBehaviour rep)
+        {
+            anchorKind = OutlinerAnchorKind.SortMember;
+            anchorGroupId = "";
+            anchorFolderId = "";
+            anchorSortBucketKey = (bucketKey != null) ? bucketKey : "";
+            anchorBlockGuid = (rep != null) ? rep.Guid : Guid.Empty;
+            anchorRawBlock = rep;
         }
 
     }

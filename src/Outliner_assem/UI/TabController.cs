@@ -105,6 +105,10 @@ namespace OutlinerSpace
             {
                 GroupListController.RequestRebuild();
             }
+            else if (tab == TabType.Sort)
+            {
+                SortListController.RequestRebuild();
+            }
         }
 
         private static Image BindTabButton(Transform mainPanel, string buttonName, TabType targetTab)

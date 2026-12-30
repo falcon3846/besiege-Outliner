@@ -74,6 +74,7 @@ namespace OutlinerSpace
             ListController.ClearUI();
             GroupListController.ClearUI();
             ElementTemplates.Clear();
+            SortListController.ClearUI();
             boundToggleProjectObject = null;
             mainPanelObject = null;
             headerIconRect = null;
@@ -102,6 +103,7 @@ namespace OutlinerSpace
                 ListController.RequestRebuild();
                 GroupListController.RequestRebuild();
                 GroupActionController.ForceRefreshButtonLabel();
+                SortListController.RequestRebuild();
                 return;
             }
 
@@ -233,6 +235,7 @@ namespace OutlinerSpace
             TabController.BindUI(projectRoot);
             ListController.BindUI(projectRoot);
             GroupListController.BindUI(projectRoot);
+            SortListController.BindUI(projectRoot);
         }
 
         private static void BindMainPanelControls(Transform projectRoot)
