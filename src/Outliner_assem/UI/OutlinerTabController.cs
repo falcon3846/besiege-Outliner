@@ -23,7 +23,8 @@ namespace OutlinerSpace
         private static Image groupButtonBg;
         private static Image sortButtonBg;
 
-        private static Color normalTabColor = new Color(0.0235f, 0.0235f, 0.0549f, 0.392f);
+        // 元の UI JSON のボタン背景色に固定（UIFactory 保存時の色焼き込みを防ぐ）
+        private static readonly Color normalTabColor = new Color(0.023529412f, 0.023529412f, 0.05490196f, 0.39215687f);
         private static readonly Color activeTabColor = new Color(0.18f, 0.36f, 0.55f, 0.85f);
 
         private static OutlinerTab currentTab = OutlinerTab.Hierarchy;
@@ -66,9 +67,9 @@ namespace OutlinerSpace
             groupTab = FindChildGameObject(mainPanel, "GroupTab");
             sortTab = FindChildGameObject(mainPanel, "SortTab");
 
-            hierarchyButtonBg = BindTabButton(mainPanel, "HierarchyButton", OutlinerTab.Hierarchy, true);
-            groupButtonBg = BindTabButton(mainPanel, "GroupButton", OutlinerTab.Group, false);
-            sortButtonBg = BindTabButton(mainPanel, "SortButton", OutlinerTab.Sort, false);
+            hierarchyButtonBg = BindTabButton(mainPanel, "HierarchyButton", OutlinerTab.Hierarchy);
+            groupButtonBg = BindTabButton(mainPanel, "GroupButton", OutlinerTab.Group);
+            sortButtonBg = BindTabButton(mainPanel, "SortButton", OutlinerTab.Sort);
 
             SwitchTab(currentTab);
         }
@@ -106,7 +107,7 @@ namespace OutlinerSpace
             }
         }
 
-        private static Image BindTabButton(Transform mainPanel, string buttonName, OutlinerTab targetTab, bool captureNormalColor)
+        private static Image BindTabButton(Transform mainPanel, string buttonName, OutlinerTab targetTab)
         {
             Transform btnTransform = mainPanel.Find(buttonName);
             if (btnTransform == null)
@@ -120,14 +121,13 @@ namespace OutlinerSpace
             }
 
             Image bg = btnTransform.GetComponent<Image>();
-            if (captureNormalColor && bg != null)
-            {
-                normalTabColor = bg.color;
-            }
-
             Button btn = btnTransform.GetComponent<Button>();
             if (btn != null)
             {
+                Navigation nav = new Navigation();
+                nav.mode = Navigation.Mode.None;
+                btn.navigation = nav;
+
                 OutlinerTab captured = targetTab;
                 btn.onClick.AddListener(delegate
                 {

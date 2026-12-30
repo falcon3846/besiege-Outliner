@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Modding;
 using UnityEngine;
+using UnityEngine.Events;
 using UnityEngine.UI;
 
 namespace OutlinerSpace
@@ -12,11 +13,20 @@ namespace OutlinerSpace
         private const string CONTENT_REL_PATH = "Viewport/Content";
         private const float BOTTOM_PADDING = 6f;
 
+        private class RowView
+        {
+            public GameObject RowObject;
+            public Image BackgroundImage;
+            public Color NormalColor;
+            public List<BlockBehaviour> Group;
+        }
+
         private static RectTransform scrollViewRect;
         private static RectTransform viewportRect;
         private static RectTransform contentRect;
 
-        private static readonly List<GameObject> activeRows = new List<GameObject>();
+        private static readonly List<RowView> activeRows = new List<RowView>();
+        private static readonly List<List<BlockBehaviour>> activeRowEntries = new List<List<BlockBehaviour>>();
         private static int lastStructureSignature = 0;
         private static bool forceRebuild = true;
 
@@ -77,6 +87,7 @@ namespace OutlinerSpace
             if (!Mod.CanUseMod()) return;
 
             RefreshIfNeeded();
+            UpdateSelectionVisuals();
         }
 
         private static void RefreshIfNeeded()
@@ -114,11 +125,12 @@ namespace OutlinerSpace
                 if (group == null || group.Count == 0 || group[0] == null) continue;
 
                 BlockBehaviour rep = group[0];
-                string displayName = FormatBlockLabel(i + 1, rep, group.Count);
+                int rowIndex = activeRowEntries.Count;
+                string displayName = FormatBlockLabel(rowIndex + 1, rep, group.Count);
 
                 GameObject rowObj = OutlinerElementTemplates.InstantiateBlockRow(
                     contentRect,
-                    "HierarchyRow_" + (i + 1)
+                    "HierarchyRow_" + (rowIndex + 1)
                 );
                 if (rowObj == null) continue;
 
@@ -136,13 +148,102 @@ namespace OutlinerSpace
                     labelText.text = displayName;
                 }
 
-                activeRows.Add(rowObj);
+                Image bgImage = rowObj.GetComponent<Image>();
+                Color normalColor = (bgImage != null) ? bgImage.color : Color.clear;
+
+                // C# 3.0 クロージャ対策：ループ内で別ローカル変数へ束縛する
+                int capturedIndex = rowIndex;
+                AttachRowClick(rowObj, bgImage, delegate
+                {
+                    BlockSelectionHelper.HandleHierarchyClick(capturedIndex, activeRowEntries);
+                });
+                BindChildButtonClick(rowObj.transform, "BlockButton", delegate
+                {
+                    BlockSelectionHelper.HandleHierarchyClick(capturedIndex, activeRowEntries);
+                });
+
+                RowView view = new RowView();
+                view.RowObject = rowObj;
+                view.BackgroundImage = bgImage;
+                view.NormalColor = normalColor;
+                view.Group = group;
+                activeRows.Add(view);
+                activeRowEntries.Add(group);
             }
 
             float minHeight = OutlinerElementTemplates.GetMinContentHeight(viewportRect, scrollViewRect);
             float neededHeight = cursorY + BOTTOM_PADDING;
             float finalHeight = (neededHeight > minHeight) ? neededHeight : minHeight;
             contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, finalHeight);
+
+            UpdateSelectionVisuals();
+        }
+
+        private static void UpdateSelectionVisuals()
+        {
+            if (activeRows.Count == 0) return;
+
+            HashSet<BlockBehaviour> selectedSet = BlockSelectionHelper.BuildSelectedSet();
+
+            for (int i = 0; i < activeRows.Count; i++)
+            {
+                RowView view = activeRows[i];
+                if (view == null || view.Group == null || view.Group.Count == 0) continue;
+
+                BlockBehaviour rep = view.Group[0];
+                if (rep == null)
+                {
+                    forceRebuild = true;
+                    return;
+                }
+
+                if (view.BackgroundImage == null) continue;
+
+                bool isSelected = selectedSet.Contains(rep);
+                Color targetColor = isSelected ? BlockSelectionHelper.SelectedRowColor : view.NormalColor;
+                if (view.BackgroundImage.color != targetColor)
+                {
+                    view.BackgroundImage.color = targetColor;
+                }
+            }
+        }
+
+        public static void AttachRowClick(GameObject rowObj, Image bgImage, UnityAction onClick)
+        {
+            if (rowObj == null || onClick == null) return;
+
+            Button rowBtn = rowObj.GetComponent<Button>();
+            if (rowBtn == null)
+            {
+                rowBtn = rowObj.AddComponent<Button>();
+            }
+            if (bgImage != null)
+            {
+                rowBtn.targetGraphic = bgImage;
+            }
+
+            // 背景色をコード側で直接制御し、Space キーでの誤発火を防ぐ
+            rowBtn.transition = Selectable.Transition.None;
+            Navigation nav = new Navigation();
+            nav.mode = Navigation.Mode.None;
+            rowBtn.navigation = nav;
+            rowBtn.onClick.AddListener(onClick);
+        }
+
+        public static void BindChildButtonClick(Transform rowTransform, string childButtonName, UnityAction onClick)
+        {
+            if (rowTransform == null || string.IsNullOrEmpty(childButtonName) || onClick == null) return;
+
+            Transform childBtnT = rowTransform.Find(childButtonName);
+            if (childBtnT == null) return;
+
+            Button childBtn = childBtnT.GetComponent<Button>();
+            if (childBtn == null) return;
+
+            Navigation nav = new Navigation();
+            nav.mode = Navigation.Mode.None;
+            childBtn.navigation = nav;
+            childBtn.onClick.AddListener(onClick);
         }
 
         public static string FormatBlockLabel(int oneBasedIndex, BlockBehaviour rep, int partCount)
@@ -180,12 +281,13 @@ namespace OutlinerSpace
         {
             for (int i = 0; i < activeRows.Count; i++)
             {
-                if (activeRows[i] != null)
+                if (activeRows[i] != null && activeRows[i].RowObject != null)
                 {
-                    UnityEngine.Object.Destroy(activeRows[i]);
+                    UnityEngine.Object.Destroy(activeRows[i].RowObject);
                 }
             }
             activeRows.Clear();
+            activeRowEntries.Clear();
         }
     }
 }

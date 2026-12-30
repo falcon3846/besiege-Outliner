@@ -11,7 +11,14 @@ namespace OutlinerSpace
             bool isEditing = !StatMaster.levelSimulating;
             OutlinerUIController.SetProjectVisible(isEditing);
 
-            if (!isEditing || !OutlinerUIController.IsMainPanelOpen) return;
+            if (!isEditing) return;
+
+            if (Mod.CanUseMod())
+            {
+                BlockSelectionHelper.SyncExternalSelection();
+            }
+
+            if (!OutlinerUIController.IsMainPanelOpen) return;
 
             if (OutlinerTabController.CurrentTab == OutlinerTab.Hierarchy)
             {

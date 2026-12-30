@@ -1,9 +1,41 @@
+using System;
 using System.Collections.Generic;
+using UnityEngine;
 
 namespace OutlinerSpace
 {
+    public enum OutlinerAnchorKind
+    {
+        None,
+        ExternalBlock,
+        HierarchyRow,
+        GroupHeader,
+        GroupMember
+    }
+
+    public class OutlinerSelectableRow
+    {
+        public bool IsGroupHeader;
+        public string GroupId;
+        public Guid RepGuid;
+        public List<BlockBehaviour> Blocks;
+        public List<List<BlockBehaviour>> MemberEntries;
+    }
+
     public static class BlockSelectionHelper
     {
+        // ゲーム内の選択アウトライン色（赤オレンジ系）に合わせたハイライト色
+        public static readonly Color SelectedRowColor = new Color(0.96f, 0.28f, 0.03f, 0.80f);
+
+        private static readonly List<BlockBehaviour> lastObservedSelection = new List<BlockBehaviour>();
+        private static readonly List<BlockBehaviour> shiftBaseSelection = new List<BlockBehaviour>();
+        private static bool hasShiftBase = false;
+
+        private static OutlinerAnchorKind anchorKind = OutlinerAnchorKind.None;
+        private static string anchorGroupId = "";
+        private static Guid anchorBlockGuid = Guid.Empty;
+        private static BlockBehaviour anchorRawBlock = null;
+
         /// <summary>
         /// BuildingBlocks の設置順を保ったまま、
         /// 通常ブロックは1個、BuildSurface は配下の Node / Edge をまとめた1塊として返す
@@ -79,6 +111,554 @@ namespace OutlinerSpace
                     }
                 }
             }
+        }
+
+        public static List<BlockBehaviour> GetCurrentSelection()
+        {
+            if (AdvancedBlockEditor.Instance == null || AdvancedBlockEditor.Instance.selectionController == null)
+            {
+                return null;
+            }
+            return AdvancedBlockEditor.Instance.selectionController.MachineSelection;
+        }
+
+        public static HashSet<BlockBehaviour> BuildSelectedSet()
+        {
+            HashSet<BlockBehaviour> set = new HashSet<BlockBehaviour>();
+            List<BlockBehaviour> selected = GetCurrentSelection();
+            if (selected == null) return set;
+
+            for (int i = 0; i < selected.Count; i++)
+            {
+                BlockBehaviour bb = selected[i];
+                if (bb != null)
+                {
+                    set.Add(bb);
+                }
+            }
+            return set;
+        }
+
+        /// <summary>
+        /// 3D ビュー側（UI 外）で起きた選択変化を検知してアンカーを更新する
+        /// </summary>
+        public static void SyncExternalSelection()
+        {
+            List<BlockBehaviour> current = GetCurrentSelection();
+            if (current == null)
+            {
+                if (lastObservedSelection.Count > 0)
+                {
+                    lastObservedSelection.Clear();
+                    ResetShiftBase();
+                    ClearAnchor();
+                }
+                return;
+            }
+
+            bool changed = (current.Count != lastObservedSelection.Count);
+            if (!changed)
+            {
+                for (int i = 0; i < current.Count; i++)
+                {
+                    if (current[i] != lastObservedSelection[i])
+                    {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!changed) return;
+
+            BlockBehaviour newlyAdded = null;
+            for (int i = current.Count - 1; i >= 0; i--)
+            {
+                BlockBehaviour bb = current[i];
+                if (bb != null && !lastObservedSelection.Contains(bb))
+                {
+                    newlyAdded = bb;
+                    break;
+                }
+            }
+
+            CopyListInto(current, lastObservedSelection);
+            ResetShiftBase();
+
+            if (current.Count == 0)
+            {
+                ClearAnchor();
+            }
+            else if (newlyAdded != null)
+            {
+                anchorKind = OutlinerAnchorKind.ExternalBlock;
+                anchorGroupId = "";
+                anchorBlockGuid = newlyAdded.Guid;
+                anchorRawBlock = newlyAdded;
+            }
+        }
+
+        public static int SelectBlocks(List<BlockBehaviour> targets)
+        {
+            if (StatMaster.levelSimulating) return 0;
+            if (AdvancedBlockEditor.Instance == null || AdvancedBlockEditor.Instance.selectionController == null)
+            {
+                return 0;
+            }
+
+            var sc = AdvancedBlockEditor.Instance.selectionController;
+            sc.DeselectAll(addToUndo: false);
+
+            List<ISelectable> before = new List<ISelectable>();
+            List<ISelectable> entities = new List<ISelectable>();
+
+            if (targets != null)
+            {
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    ISelectable selectable = targets[i] as ISelectable;
+                    if (selectable != null && !entities.Contains(selectable))
+                    {
+                        entities.Add(selectable);
+                    }
+                }
+            }
+
+            if (entities.Count > 0)
+            {
+                sc.Select(before, entities);
+            }
+
+            // UI 由来の選択変更を即座に記録し、直後の SyncExternalSelection での誤検知を防ぐ
+            CaptureCurrentSelectionInto(lastObservedSelection);
+
+            return (sc.MachineSelection != null) ? sc.MachineSelection.Count : 0;
+        }
+
+        public static void HandleHierarchyClick(int clickedIndex, List<List<BlockBehaviour>> rowEntries)
+        {
+            if (StatMaster.levelSimulating) return;
+            if (rowEntries == null || clickedIndex < 0 || clickedIndex >= rowEntries.Count) return;
+
+            List<BlockBehaviour> clickedGroup = rowEntries[clickedIndex];
+            if (clickedGroup == null || clickedGroup.Count == 0 || clickedGroup[0] == null) return;
+
+            if (IsShiftHeld())
+            {
+                int anchorIndex = FindHierarchyAnchorIndex(rowEntries);
+                if (anchorIndex >= 0)
+                {
+                    EnsureShiftBaseCaptured();
+                    List<BlockBehaviour> nextSelection = CopyNonNullList(shiftBaseSelection);
+
+                    int start = (anchorIndex < clickedIndex) ? anchorIndex : clickedIndex;
+                    int end = (anchorIndex > clickedIndex) ? anchorIndex : clickedIndex;
+                    for (int i = start; i <= end; i++)
+                    {
+                        AddUniqueBlocks(rowEntries[i], nextSelection);
+                    }
+
+                    SelectBlocks(nextSelection);
+                    return;
+                }
+            }
+
+            if (IsCtrlHeld())
+            {
+                ResetShiftBase();
+                List<BlockBehaviour> nextSelection = CopyCurrentSelection();
+                BlockBehaviour rep = clickedGroup[0];
+                bool alreadySelected = nextSelection.Contains(rep);
+
+                for (int i = 0; i < clickedGroup.Count; i++)
+                {
+                    BlockBehaviour bb = clickedGroup[i];
+                    if (bb == null) continue;
+
+                    if (alreadySelected)
+                    {
+                        nextSelection.Remove(bb);
+                    }
+                    else if (!nextSelection.Contains(bb))
+                    {
+                        nextSelection.Add(bb);
+                    }
+                }
+
+                SelectBlocks(nextSelection);
+
+                if (!alreadySelected)
+                {
+                    SetBlockAnchor(OutlinerAnchorKind.HierarchyRow, "", rep);
+                }
+                else if (anchorBlockGuid == rep.Guid &&
+                    (anchorKind == OutlinerAnchorKind.HierarchyRow ||
+                     anchorKind == OutlinerAnchorKind.GroupMember ||
+                     anchorKind == OutlinerAnchorKind.ExternalBlock))
+                {
+                    ClearAnchor();
+                }
+                return;
+            }
+
+            // 通常クリック：単一選択＋アンカー更新
+            ResetShiftBase();
+            SetBlockAnchor(OutlinerAnchorKind.HierarchyRow, "", clickedGroup[0]);
+            SelectBlocks(clickedGroup);
+        }
+
+        public static void HandleGroupListClick(int clickedIndex, List<OutlinerSelectableRow> rows)
+        {
+            if (StatMaster.levelSimulating) return;
+            if (rows == null || clickedIndex < 0 || clickedIndex >= rows.Count) return;
+
+            OutlinerSelectableRow clicked = rows[clickedIndex];
+            if (clicked == null) return;
+
+            if (!clicked.IsGroupHeader)
+            {
+                if (clicked.Blocks == null || clicked.Blocks.Count == 0 || clicked.Blocks[0] == null)
+                {
+                    return;
+                }
+            }
+
+            if (IsShiftHeld())
+            {
+                int anchorIndex = FindGroupAnchorIndex(rows);
+                if (anchorIndex >= 0)
+                {
+                    EnsureShiftBaseCaptured();
+                    List<BlockBehaviour> nextSelection = CopyNonNullList(shiftBaseSelection);
+
+                    int start = (anchorIndex < clickedIndex) ? anchorIndex : clickedIndex;
+                    int end = (anchorIndex > clickedIndex) ? anchorIndex : clickedIndex;
+                    bool bothGroupHeaders = rows[anchorIndex].IsGroupHeader && clicked.IsGroupHeader;
+
+                    for (int i = start; i <= end; i++)
+                    {
+                        OutlinerSelectableRow r = rows[i];
+                        if (r == null) continue;
+
+                        if (!r.IsGroupHeader)
+                        {
+                            AddUniqueBlocks(r.Blocks, nextSelection);
+                        }
+                        else if (bothGroupHeaders || i == anchorIndex || i == clickedIndex)
+                        {
+                            AddUniqueGroupEntries(r.MemberEntries, nextSelection);
+                        }
+                    }
+
+                    SelectBlocks(nextSelection);
+                    return;
+                }
+            }
+
+            if (IsCtrlHeld())
+            {
+                ResetShiftBase();
+                List<BlockBehaviour> nextSelection = CopyCurrentSelection();
+
+                if (!clicked.IsGroupHeader)
+                {
+                    BlockBehaviour rep = clicked.Blocks[0];
+                    bool alreadySelected = nextSelection.Contains(rep);
+
+                    for (int i = 0; i < clicked.Blocks.Count; i++)
+                    {
+                        BlockBehaviour bb = clicked.Blocks[i];
+                        if (bb == null) continue;
+
+                        if (alreadySelected)
+                        {
+                            nextSelection.Remove(bb);
+                        }
+                        else if (!nextSelection.Contains(bb))
+                        {
+                            nextSelection.Add(bb);
+                        }
+                    }
+
+                    SelectBlocks(nextSelection);
+
+                    if (!alreadySelected)
+                    {
+                        SetBlockAnchor(OutlinerAnchorKind.GroupMember, clicked.GroupId, rep);
+                    }
+                    else if (anchorKind == OutlinerAnchorKind.GroupMember &&
+                             anchorGroupId == clicked.GroupId &&
+                             anchorBlockGuid == rep.Guid)
+                    {
+                        ClearAnchor();
+                    }
+                }
+                else
+                {
+                    List<BlockBehaviour> groupBlocks = new List<BlockBehaviour>();
+                    List<BlockBehaviour> repBlocks = new List<BlockBehaviour>();
+                    CollectGroupBlocks(clicked.MemberEntries, groupBlocks, repBlocks);
+                    if (groupBlocks.Count == 0) return;
+
+                    bool allRepsSelected = (repBlocks.Count > 0);
+                    for (int i = 0; i < repBlocks.Count; i++)
+                    {
+                        if (!nextSelection.Contains(repBlocks[i]))
+                        {
+                            allRepsSelected = false;
+                            break;
+                        }
+                    }
+
+                    for (int i = 0; i < groupBlocks.Count; i++)
+                    {
+                        BlockBehaviour bb = groupBlocks[i];
+                        if (allRepsSelected)
+                        {
+                            nextSelection.Remove(bb);
+                        }
+                        else if (!nextSelection.Contains(bb))
+                        {
+                            nextSelection.Add(bb);
+                        }
+                    }
+
+                    SelectBlocks(nextSelection);
+
+                    if (!allRepsSelected)
+                    {
+                        SetGroupHeaderAnchor(clicked.GroupId);
+                    }
+                    else if (anchorKind == OutlinerAnchorKind.GroupHeader &&
+                             anchorGroupId == clicked.GroupId)
+                    {
+                        ClearAnchor();
+                    }
+                }
+                return;
+            }
+
+            // 通常クリック：単一／単一グループ選択＋アンカー更新
+            ResetShiftBase();
+            if (!clicked.IsGroupHeader)
+            {
+                SetBlockAnchor(OutlinerAnchorKind.GroupMember, clicked.GroupId, clicked.Blocks[0]);
+                SelectBlocks(clicked.Blocks);
+            }
+            else
+            {
+                List<BlockBehaviour> groupBlocks = new List<BlockBehaviour>();
+                List<BlockBehaviour> unusedReps = new List<BlockBehaviour>();
+                CollectGroupBlocks(clicked.MemberEntries, groupBlocks, unusedReps);
+                SetGroupHeaderAnchor(clicked.GroupId);
+                SelectBlocks(groupBlocks);
+            }
+        }
+
+        private static bool IsCtrlHeld()
+        {
+            return Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+        }
+
+        private static bool IsShiftHeld()
+        {
+            return Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+        }
+
+        private static int FindHierarchyAnchorIndex(List<List<BlockBehaviour>> rowEntries)
+        {
+            if (anchorKind == OutlinerAnchorKind.None || anchorKind == OutlinerAnchorKind.GroupHeader)
+            {
+                return -1;
+            }
+
+            for (int i = 0; i < rowEntries.Count; i++)
+            {
+                List<BlockBehaviour> entry = rowEntries[i];
+                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
+
+                if (entry[0].Guid == anchorBlockGuid)
+                {
+                    return i;
+                }
+                if (anchorKind == OutlinerAnchorKind.ExternalBlock &&
+                    anchorRawBlock != null &&
+                    entry.Contains(anchorRawBlock))
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private static int FindGroupAnchorIndex(List<OutlinerSelectableRow> rows)
+        {
+            if (anchorKind == OutlinerAnchorKind.None) return -1;
+
+            if (anchorKind == OutlinerAnchorKind.GroupHeader)
+            {
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    OutlinerSelectableRow r = rows[i];
+                    if (r != null && r.IsGroupHeader && r.GroupId == anchorGroupId)
+                    {
+                        return i;
+                    }
+                }
+                return -1;
+            }
+
+            if (anchorKind == OutlinerAnchorKind.GroupMember)
+            {
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    OutlinerSelectableRow r = rows[i];
+                    if (r != null && !r.IsGroupHeader &&
+                        r.GroupId == anchorGroupId &&
+                        r.RepGuid == anchorBlockGuid)
+                    {
+                        return i;
+                    }
+                }
+                return -1;
+            }
+
+            for (int i = 0; i < rows.Count; i++)
+            {
+                OutlinerSelectableRow r = rows[i];
+                if (r == null || r.IsGroupHeader) continue;
+
+                if (r.RepGuid == anchorBlockGuid)
+                {
+                    return i;
+                }
+                if (anchorKind == OutlinerAnchorKind.ExternalBlock &&
+                    anchorRawBlock != null &&
+                    r.Blocks != null &&
+                    r.Blocks.Contains(anchorRawBlock))
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private static void EnsureShiftBaseCaptured()
+        {
+            if (hasShiftBase) return;
+
+            CaptureCurrentSelectionInto(shiftBaseSelection);
+            hasShiftBase = true;
+        }
+
+        private static void ResetShiftBase()
+        {
+            hasShiftBase = false;
+            shiftBaseSelection.Clear();
+        }
+
+        private static void SetBlockAnchor(OutlinerAnchorKind kind, string groupId, BlockBehaviour rep)
+        {
+            anchorKind = kind;
+            anchorGroupId = (groupId != null) ? groupId : "";
+            anchorBlockGuid = (rep != null) ? rep.Guid : Guid.Empty;
+            anchorRawBlock = rep;
+        }
+
+        private static void SetGroupHeaderAnchor(string groupId)
+        {
+            anchorKind = OutlinerAnchorKind.GroupHeader;
+            anchorGroupId = (groupId != null) ? groupId : "";
+            anchorBlockGuid = Guid.Empty;
+            anchorRawBlock = null;
+        }
+
+        private static void ClearAnchor()
+        {
+            anchorKind = OutlinerAnchorKind.None;
+            anchorGroupId = "";
+            anchorBlockGuid = Guid.Empty;
+            anchorRawBlock = null;
+        }
+
+        private static void CollectGroupBlocks(
+            List<List<BlockBehaviour>> memberEntries,
+            List<BlockBehaviour> groupBlocks,
+            List<BlockBehaviour> repBlocks)
+        {
+            if (memberEntries == null) return;
+
+            for (int i = 0; i < memberEntries.Count; i++)
+            {
+                List<BlockBehaviour> entry = memberEntries[i];
+                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
+
+                if (!repBlocks.Contains(entry[0]))
+                {
+                    repBlocks.Add(entry[0]);
+                }
+
+                AddUniqueBlocks(entry, groupBlocks);
+            }
+        }
+
+        private static void AddUniqueGroupEntries(List<List<BlockBehaviour>> memberEntries, List<BlockBehaviour> destination)
+        {
+            if (memberEntries == null) return;
+
+            for (int i = 0; i < memberEntries.Count; i++)
+            {
+                AddUniqueBlocks(memberEntries[i], destination);
+            }
+        }
+
+        private static void AddUniqueBlocks(List<BlockBehaviour> source, List<BlockBehaviour> destination)
+        {
+            if (source == null || destination == null) return;
+
+            for (int i = 0; i < source.Count; i++)
+            {
+                BlockBehaviour bb = source[i];
+                if (bb != null && !destination.Contains(bb))
+                {
+                    destination.Add(bb);
+                }
+            }
+        }
+
+        private static void CaptureCurrentSelectionInto(List<BlockBehaviour> destination)
+        {
+            List<BlockBehaviour> current = GetCurrentSelection();
+            CopyListInto(current, destination);
+        }
+
+        private static void CopyListInto(List<BlockBehaviour> source, List<BlockBehaviour> destination)
+        {
+            destination.Clear();
+            if (source == null) return;
+
+            for (int i = 0; i < source.Count; i++)
+            {
+                BlockBehaviour bb = source[i];
+                if (bb != null)
+                {
+                    destination.Add(bb);
+                }
+            }
+        }
+
+        private static List<BlockBehaviour> CopyNonNullList(List<BlockBehaviour> source)
+        {
+            List<BlockBehaviour> copy = new List<BlockBehaviour>();
+            CopyListInto(source, copy);
+            return copy;
+        }
+
+        private static List<BlockBehaviour> CopyCurrentSelection()
+        {
+            List<BlockBehaviour> copy = new List<BlockBehaviour>();
+            CaptureCurrentSelectionInto(copy);
+            return copy;
         }
     }
 }

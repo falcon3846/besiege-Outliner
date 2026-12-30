@@ -12,12 +12,31 @@ namespace OutlinerSpace
         private const string CONTENT_REL_PATH = "Viewport/Content";
         private const float BOTTOM_PADDING = 6f;
         private const float MEMBER_INDENT_X = 16f;
+        private const float PARTIAL_SELECT_BLEND = 0.45f;
+
+        private class GroupRowView
+        {
+            public Image BackgroundImage;
+            public Color NormalColor;
+            public List<List<BlockBehaviour>> MemberEntries;
+        }
+
+        private class MemberRowView
+        {
+            public Image BackgroundImage;
+            public Color NormalColor;
+            public List<BlockBehaviour> Group;
+        }
 
         private static RectTransform scrollViewRect;
         private static RectTransform viewportRect;
         private static RectTransform contentRect;
 
         private static readonly List<GameObject> activeRows = new List<GameObject>();
+        private static readonly List<GroupRowView> groupRowViews = new List<GroupRowView>();
+        private static readonly List<MemberRowView> memberRowViews = new List<MemberRowView>();
+        private static readonly List<OutlinerSelectableRow> selectableRows = new List<OutlinerSelectableRow>();
+
         private static int lastStructureSignature = 0;
         private static int lastDataVersion = -1;
         private static bool forceRebuild = true;
@@ -82,6 +101,7 @@ namespace OutlinerSpace
             if (!Mod.CanUseMod()) return;
 
             RefreshIfNeeded();
+            UpdateSelectionVisuals();
         }
 
         private static void RefreshIfNeeded()
@@ -148,7 +168,29 @@ namespace OutlinerSpace
                     groupText.text = group.Name + " (" + memberCount + ")";
                 }
 
-                // 矢印ボタン（Header/IconButton と同方式）で折りたたみ／展開
+                Image groupBg = groupRow.GetComponent<Image>();
+                Color groupNormalColor = (groupBg != null) ? groupBg.color : Color.clear;
+
+                int groupRowIndex = selectableRows.Count;
+                OutlinerSelectableRow groupSelRow = new OutlinerSelectableRow();
+                groupSelRow.IsGroupHeader = true;
+                groupSelRow.GroupId = group.Id;
+                groupSelRow.MemberEntries = resolved.MemberEntries;
+                selectableRows.Add(groupSelRow);
+
+                int capturedGroupRowIndex = groupRowIndex;
+                OutlinerListController.AttachRowClick(groupRow, groupBg, delegate
+                {
+                    BlockSelectionHelper.HandleGroupListClick(capturedGroupRowIndex, selectableRows);
+                });
+
+                GroupRowView groupView = new GroupRowView();
+                groupView.BackgroundImage = groupBg;
+                groupView.NormalColor = groupNormalColor;
+                groupView.MemberEntries = resolved.MemberEntries;
+                groupRowViews.Add(groupView);
+
+                // 矢印ボタンで折りたたみ／展開
                 Transform expandBtnT = OutlinerElementTemplates.FindExpandButton(groupRow.transform);
                 if (expandBtnT != null)
                 {
@@ -162,6 +204,10 @@ namespace OutlinerSpace
                     Button expandBtn = expandBtnT.GetComponent<Button>();
                     if (expandBtn != null)
                     {
+                        Navigation nav = new Navigation();
+                        nav.mode = Navigation.Mode.None;
+                        expandBtn.navigation = nav;
+
                         OutlinerGroupData capturedGroup = group;
                         expandBtn.onClick.AddListener(delegate
                         {
@@ -204,6 +250,33 @@ namespace OutlinerSpace
                         blockText.text = OutlinerListController.FormatBlockLabel(placementIndex, rep, entry.Count);
                     }
 
+                    Image blockBg = blockRow.GetComponent<Image>();
+                    Color blockNormalColor = (blockBg != null) ? blockBg.color : Color.clear;
+
+                    int memberRowIndex = selectableRows.Count;
+                    OutlinerSelectableRow memberSelRow = new OutlinerSelectableRow();
+                    memberSelRow.IsGroupHeader = false;
+                    memberSelRow.GroupId = group.Id;
+                    memberSelRow.RepGuid = rep.Guid;
+                    memberSelRow.Blocks = entry;
+                    selectableRows.Add(memberSelRow);
+
+                    int capturedMemberRowIndex = memberRowIndex;
+                    OutlinerListController.AttachRowClick(blockRow, blockBg, delegate
+                    {
+                        BlockSelectionHelper.HandleGroupListClick(capturedMemberRowIndex, selectableRows);
+                    });
+                    OutlinerListController.BindChildButtonClick(blockRow.transform, "BlockButton", delegate
+                    {
+                        BlockSelectionHelper.HandleGroupListClick(capturedMemberRowIndex, selectableRows);
+                    });
+
+                    MemberRowView memberView = new MemberRowView();
+                    memberView.BackgroundImage = blockBg;
+                    memberView.NormalColor = blockNormalColor;
+                    memberView.Group = entry;
+                    memberRowViews.Add(memberView);
+
                     activeRows.Add(blockRow);
                 }
             }
@@ -212,6 +285,80 @@ namespace OutlinerSpace
             float neededHeight = cursorY + BOTTOM_PADDING;
             float finalHeight = (neededHeight > minHeight) ? neededHeight : minHeight;
             contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, finalHeight);
+
+            UpdateSelectionVisuals();
+        }
+
+        private static void UpdateSelectionVisuals()
+        {
+            if (groupRowViews.Count == 0 && memberRowViews.Count == 0) return;
+
+            HashSet<BlockBehaviour> selectedSet = BlockSelectionHelper.BuildSelectedSet();
+
+            for (int i = 0; i < memberRowViews.Count; i++)
+            {
+                MemberRowView view = memberRowViews[i];
+                if (view == null || view.Group == null || view.Group.Count == 0) continue;
+
+                BlockBehaviour rep = view.Group[0];
+                if (rep == null)
+                {
+                    forceRebuild = true;
+                    return;
+                }
+
+                if (view.BackgroundImage == null) continue;
+
+                bool isSelected = selectedSet.Contains(rep);
+                Color targetColor = isSelected ? BlockSelectionHelper.SelectedRowColor : view.NormalColor;
+                if (view.BackgroundImage.color != targetColor)
+                {
+                    view.BackgroundImage.color = targetColor;
+                }
+            }
+
+            for (int i = 0; i < groupRowViews.Count; i++)
+            {
+                GroupRowView view = groupRowViews[i];
+                if (view == null || view.BackgroundImage == null || view.MemberEntries == null) continue;
+
+                int totalReps = 0;
+                int selectedReps = 0;
+                for (int j = 0; j < view.MemberEntries.Count; j++)
+                {
+                    List<BlockBehaviour> entry = view.MemberEntries[j];
+                    if (entry == null || entry.Count == 0 || entry[0] == null)
+                    {
+                        forceRebuild = true;
+                        return;
+                    }
+
+                    totalReps++;
+                    if (selectedSet.Contains(entry[0]))
+                    {
+                        selectedReps++;
+                    }
+                }
+
+                Color targetColor;
+                if (totalReps == 0 || selectedReps == 0)
+                {
+                    targetColor = view.NormalColor;
+                }
+                else if (selectedReps == totalReps)
+                {
+                    targetColor = BlockSelectionHelper.SelectedRowColor;
+                }
+                else
+                {
+                    targetColor = Color.Lerp(view.NormalColor, BlockSelectionHelper.SelectedRowColor, PARTIAL_SELECT_BLEND);
+                }
+
+                if (view.BackgroundImage.color != targetColor)
+                {
+                    view.BackgroundImage.color = targetColor;
+                }
+            }
         }
 
         private static void DestroyActiveRows()
@@ -224,6 +371,9 @@ namespace OutlinerSpace
                 }
             }
             activeRows.Clear();
+            groupRowViews.Clear();
+            memberRowViews.Clear();
+            selectableRows.Clear();
         }
     }
 }
