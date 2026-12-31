@@ -15,37 +15,19 @@ namespace OutlinerSpace
         private const float BOTTOM_PADDING = 6f;
         private const float MEMBER_INDENT_X = 16f;
 
-        private class GroupRowView
+        private class RowData
         {
-            public string GroupId;
-            public Image BackgroundImage;
-            public Color NormalColor;
-            public Text LabelText;
-            public Color NormalTextColor;
-            public HideButtonRefs HideButton;
-            public List<List<BlockBehaviour>> MemberEntries;
-        }
-
-        private class MemberRowView
-        {
-            public Image BackgroundImage;
-            public Color NormalColor;
-            public Text LabelText;
-            public Color NormalTextColor;
-            public HideButtonRefs HideButton;
-            public List<BlockBehaviour> Group;
-        }
-
-        private class DragRowMeta
-        {
-            public GameObject RowObject;
             public bool IsGroupHeader;
             public bool IsVirtualGroup;
+            public OutlinerGroupData Group;
             public string GroupId;
             public int UserGroupIndex;
+            public List<List<BlockBehaviour>> MemberEntries;
+            public List<BlockBehaviour> BlockEntry;
+            public BlockBehaviour Rep;
             public Guid RepGuid;
-            public float TopY;
-            public float BottomY;
+            public int PlacementIndex;
+            public string CachedLabel;
         }
 
         private class UserGroupSpan
@@ -62,12 +44,11 @@ namespace OutlinerSpace
         private static GameObject scrollBackdrop;
         private static RectTransform insertLineRect;
 
-        private static readonly List<GameObject> activeRows = new List<GameObject>();
+        private static readonly VirtualRowPool rowPool = new VirtualRowPool();
+        private static readonly List<RowData> rows = new List<RowData>();
+        private static readonly List<VirtualRowLayout> rowLayouts = new List<VirtualRowLayout>();
         private static readonly List<OutlinerGroupData> activeGroups = new List<OutlinerGroupData>();
-        private static readonly List<GroupRowView> groupRowViews = new List<GroupRowView>();
-        private static readonly List<MemberRowView> memberRowViews = new List<MemberRowView>();
         private static readonly List<OutlinerSelectableRow> selectableRows = new List<OutlinerSelectableRow>();
-        private static readonly List<DragRowMeta> dragRows = new List<DragRowMeta>();
         private static readonly List<UserGroupSpan> userGroupSpans = new List<UserGroupSpan>();
 
         // ドラッグ状態
@@ -75,7 +56,9 @@ namespace OutlinerSpace
         private static bool draggingGroupHeaders = false;
         private static string dragSourceGroupId = "";
         private static readonly List<string> draggedGroupIds = new List<string>();
+        private static readonly HashSet<string> draggedGroupIdSet = new HashSet<string>();
         private static readonly List<Guid> draggedBlockGuids = new List<Guid>();
+        private static readonly HashSet<Guid> draggedBlockGuidSet = new HashSet<Guid>();
         private static PointerEventData lastDragEventData = null;
 
         private static bool hasValidDrop = false;
@@ -91,6 +74,11 @@ namespace OutlinerSpace
         private static int lastVisualSelectionVersion = -1;
         private static int lastVisualVisibilityVersion = -1;
         private static bool visualsDirty = true;
+
+        public static bool NeedsImmediateRefresh
+        {
+            get { return forceRebuild; }
+        }
 
         public static void BindUI(Transform projectRoot)
         {
@@ -127,6 +115,24 @@ namespace OutlinerSpace
             scrollBackdrop = ElementTemplates.InstantiateScrollBackdrop(contentRect, "ScrollBackdrop");
             insertLineRect = DragDropHelper.CreateInsertLine(contentRect, "GroupInsertLine");
 
+            rowPool.Configure(
+                contentRect,
+                viewportRect,
+                scrollViewRect,
+                "GroupRow",
+                true,
+                OnRowClicked,
+                OnRowHideClicked,
+                OnRowExpandClicked,
+                OnRowFocusClicked,
+                OnRowBeginDrag,
+                OnRowDrag,
+                OnRowEndDrag,
+                OnRowCancelDrag,
+                BindPooledRow,
+                UpdatePooledRowVisual
+            );
+
             forceRebuild = true;
             RefreshIfNeeded(null);
         }
@@ -134,7 +140,8 @@ namespace OutlinerSpace
         public static void ClearUI()
         {
             CancelDrag();
-            DestroyActiveRows();
+            rowPool.Clear();
+            ClearDataLists();
             ElementTemplates.DestroyGameObjectSafe(scrollBackdrop);
             scrollBackdrop = null;
             if (insertLineRect != null)
@@ -157,10 +164,6 @@ namespace OutlinerSpace
         public static void RequestRebuild()
         {
             forceRebuild = true;
-        }
-        public static bool NeedsImmediateRefresh
-        {
-            get { return forceRebuild; }
         }
 
         public static void GetExpandAllState(out bool hasContainers, out bool anyExpanded)
@@ -225,7 +228,12 @@ namespace OutlinerSpace
                 else if (lastDragEventData != null &&
                          DragDropHelper.UpdateEdgeAutoScroll(scrollRect, viewportRect, contentRect, lastDragEventData))
                 {
+                    rowPool.UpdateViewport();
                     UpdateDropPreview(lastDragEventData);
+                }
+                else
+                {
+                    rowPool.UpdateViewport();
                 }
 
                 UpdateRowVisuals(true);
@@ -236,6 +244,7 @@ namespace OutlinerSpace
             {
                 RefreshIfNeeded(blocks);
             }
+            rowPool.UpdateViewport();
             UpdateRowVisuals(false);
         }
 
@@ -270,7 +279,7 @@ namespace OutlinerSpace
 
         private static void RebuildGroupList(List<BlockBehaviour> allBlocks)
         {
-            DestroyActiveRows();
+            ClearDataLists();
 
             List<ResolvedGroupEntry> groups = OutlinerState.BuildResolvedGroups(allBlocks);
             RowMetrics fileMetrics = ElementTemplates.FileMetrics;
@@ -287,21 +296,9 @@ namespace OutlinerSpace
                 OutlinerGroupData group = resolved.Group;
                 int memberCount = resolved.MemberEntries.Count;
                 int currentUserGroupIndex = group.IsVirtual ? -1 : userGroupCounter++;
-
-                GameObject groupRow = ElementTemplates.InstantiateFileRow(
-                    contentRect,
-                    "GroupRow_" + (i + 1)
-                );
-                if (groupRow == null) continue;
                 activeGroups.Add(group);
 
                 float groupTopY = cursorY;
-                ElementTemplates.ApplyRowRect(
-                    groupRow.GetComponent<RectTransform>(),
-                    fileMetrics,
-                    groupTopY,
-                    0f
-                );
                 float groupBottomY = groupTopY + fileMetrics.Height;
                 cursorY = groupBottomY + spacing;
 
@@ -315,82 +312,27 @@ namespace OutlinerSpace
                     userGroupSpans.Add(span);
                 }
 
-                Text groupText = ElementTemplates.FindRowText(groupRow.transform);
-                Color groupNormalTextColor = Color.black;
-                if (groupText != null)
-                {
-                    groupText.text = group.Name + " (" + memberCount + ")";
-                    groupNormalTextColor = groupText.color;
-                }
+                RowData groupData = new RowData();
+                groupData.IsGroupHeader = true;
+                groupData.IsVirtualGroup = group.IsVirtual;
+                groupData.Group = group;
+                groupData.GroupId = group.Id;
+                groupData.UserGroupIndex = currentUserGroupIndex;
+                groupData.MemberEntries = resolved.MemberEntries;
+                rows.Add(groupData);
 
-                Image groupBg = groupRow.GetComponent<Image>();
-                Color groupNormalColor = (groupBg != null) ? groupBg.color : Color.clear;
+                VirtualRowLayout groupLayout = new VirtualRowLayout();
+                groupLayout.IsFileRow = true;
+                groupLayout.TopY = groupTopY;
+                groupLayout.BottomY = groupBottomY;
+                groupLayout.IndentX = 0f;
+                rowLayouts.Add(groupLayout);
 
-                int groupRowIndex = selectableRows.Count;
                 OutlinerSelectableRow groupSelRow = new OutlinerSelectableRow();
                 groupSelRow.IsGroupHeader = true;
                 groupSelRow.GroupId = group.Id;
                 groupSelRow.MemberEntries = resolved.MemberEntries;
                 selectableRows.Add(groupSelRow);
-
-                DragRowMeta groupMeta = new DragRowMeta();
-                groupMeta.RowObject = groupRow;
-                groupMeta.IsGroupHeader = true;
-                groupMeta.IsVirtualGroup = group.IsVirtual;
-                groupMeta.GroupId = group.Id;
-                groupMeta.UserGroupIndex = currentUserGroupIndex;
-                groupMeta.TopY = groupTopY;
-                groupMeta.BottomY = groupBottomY;
-                dragRows.Add(groupMeta);
-
-                int capturedGroupRowIndex = groupRowIndex;
-                ElementTemplates.AttachRowClick(groupRow, groupBg, delegate
-                {
-                    BlockSelectionHelper.HandleGroupListClick(capturedGroupRowIndex, selectableRows);
-                    visualsDirty = true;
-                });
-
-                DragDropHelper.AttachDragHandle(
-                    groupRow.transform,
-                    capturedGroupRowIndex,
-                    OnRowBeginDrag,
-                    OnRowDrag,
-                    OnRowEndDrag,
-                    OnRowCancelDrag
-                );
-
-                HideButtonRefs groupHideBtn = ElementTemplates.FindHideButton(groupRow.transform);
-                if (groupHideBtn.Button != null)
-                {
-                    ElementTemplates.DisableNavigation(groupHideBtn.Button);
-
-                    List<List<BlockBehaviour>> capturedMembers = resolved.MemberEntries;
-                    groupHideBtn.Button.onClick.AddListener(delegate
-                    {
-                        bool nextHide = !ElementTemplates.AreAllEntriesHidden(capturedMembers);
-                        BlockVisibilityHelper.SetGroupHidden(capturedMembers, nextHide);
-                    });
-                }
-                ElementTemplates.ApplyHideIcons(groupHideBtn, ElementTemplates.AreAllEntriesHidden(resolved.MemberEntries));
-
-                OutlinerGroupData capturedGroup = group;
-                ElementTemplates.BindExpandButton(groupRow.transform, group.IsExpanded, delegate
-                {
-                    capturedGroup.IsExpanded = !capturedGroup.IsExpanded;
-                    RequestRebuild();
-                });
-
-                GroupRowView groupView = new GroupRowView();
-                groupView.GroupId = group.Id;
-                groupView.BackgroundImage = groupBg;
-                groupView.NormalColor = groupNormalColor;
-                groupView.LabelText = groupText;
-                groupView.NormalTextColor = groupNormalTextColor;
-                groupView.HideButton = groupHideBtn;
-                groupView.MemberEntries = resolved.MemberEntries;
-                groupRowViews.Add(groupView);
-
-                activeRows.Add(groupRow);
 
                 if (!group.IsExpanded) continue;
 
@@ -402,19 +344,7 @@ namespace OutlinerSpace
                     int placementIndex = resolved.PlacementIndices[j];
                     BlockBehaviour rep = entry[0];
 
-                    GameObject blockRow = ElementTemplates.InstantiateBlockRow(
-                        contentRect,
-                        "GroupMemberRow_" + (i + 1) + "_" + (j + 1)
-                    );
-                    if (blockRow == null) continue;
-
                     float blockTopY = cursorY;
-                    ElementTemplates.ApplyRowRect(
-                        blockRow.GetComponent<RectTransform>(),
-                        blockMetrics,
-                        blockTopY,
-                        MEMBER_INDENT_X
-                    );
                     float blockBottomY = blockTopY + blockMetrics.Height;
                     cursorY = blockBottomY + spacing;
 
@@ -423,81 +353,31 @@ namespace OutlinerSpace
                         span.BottomY = blockBottomY;
                     }
 
-                    Text blockText = ElementTemplates.FindRowText(blockRow.transform);
-                    Color blockNormalTextColor = Color.white;
-                    if (blockText != null)
-                    {
-                        blockText.text = ElementTemplates.FormatBlockLabel(placementIndex, rep, entry.Count);
-                        blockNormalTextColor = blockText.color;
-                    }
+                    RowData memberData = new RowData();
+                    memberData.IsGroupHeader = false;
+                    memberData.IsVirtualGroup = group.IsVirtual;
+                    memberData.Group = group;
+                    memberData.GroupId = group.Id;
+                    memberData.UserGroupIndex = currentUserGroupIndex;
+                    memberData.BlockEntry = entry;
+                    memberData.Rep = rep;
+                    memberData.RepGuid = rep.Guid;
+                    memberData.PlacementIndex = placementIndex;
+                    rows.Add(memberData);
 
-                    Image blockBg = blockRow.GetComponent<Image>();
-                    Color blockNormalColor = (blockBg != null) ? blockBg.color : Color.clear;
+                    VirtualRowLayout memberLayout = new VirtualRowLayout();
+                    memberLayout.IsFileRow = false;
+                    memberLayout.TopY = blockTopY;
+                    memberLayout.BottomY = blockBottomY;
+                    memberLayout.IndentX = MEMBER_INDENT_X;
+                    rowLayouts.Add(memberLayout);
 
-                    int memberRowIndex = selectableRows.Count;
                     OutlinerSelectableRow memberSelRow = new OutlinerSelectableRow();
                     memberSelRow.IsGroupHeader = false;
                     memberSelRow.GroupId = group.Id;
                     memberSelRow.RepGuid = rep.Guid;
                     memberSelRow.Blocks = entry;
                     selectableRows.Add(memberSelRow);
-
-                    DragRowMeta memberMeta = new DragRowMeta();
-                    memberMeta.RowObject = blockRow;
-                    memberMeta.IsGroupHeader = false;
-                    memberMeta.IsVirtualGroup = group.IsVirtual;
-                    memberMeta.GroupId = group.Id;
-                    memberMeta.UserGroupIndex = currentUserGroupIndex;
-                    memberMeta.RepGuid = rep.Guid;
-                    memberMeta.TopY = blockTopY;
-                    memberMeta.BottomY = blockBottomY;
-                    dragRows.Add(memberMeta);
-
-                    int capturedMemberRowIndex = memberRowIndex;
-                    BlockBehaviour capturedRep = rep;
-                    ElementTemplates.AttachRowClick(blockRow, blockBg, delegate
-                    {
-                        BlockSelectionHelper.HandleGroupListClick(capturedMemberRowIndex, selectableRows);
-                        visualsDirty = true;
-                    });
-                    ElementTemplates.BindChildButtonClick(blockRow.transform, "BlockButton", delegate
-                    {
-                        CameraHelper.FocusBlock(capturedRep);
-                    });
-
-                    DragDropHelper.AttachDragHandle(
-                        blockRow.transform,
-                        capturedMemberRowIndex,
-                        OnRowBeginDrag,
-                        OnRowDrag,
-                        OnRowEndDrag,
-                        OnRowCancelDrag
-                    );
-
-                    HideButtonRefs memberHideBtn = ElementTemplates.FindHideButton(blockRow.transform);
-                    if (memberHideBtn.Button != null)
-                    {
-                        ElementTemplates.DisableNavigation(memberHideBtn.Button);
-
-                        List<BlockBehaviour> capturedEntry = entry;
-                        memberHideBtn.Button.onClick.AddListener(delegate
-                        {
-                            bool nextHide = !BlockVisibilityHelper.IsEntryHidden(capturedEntry);
-                            BlockVisibilityHelper.SetEntryHidden(capturedEntry, nextHide);
-                        });
-                    }
-                    ElementTemplates.ApplyHideIcons(memberHideBtn, BlockVisibilityHelper.IsEntryHidden(entry));
-
-                    MemberRowView memberView = new MemberRowView();
-                    memberView.BackgroundImage = blockBg;
-                    memberView.NormalColor = blockNormalColor;
-                    memberView.LabelText = blockText;
-                    memberView.NormalTextColor = blockNormalTextColor;
-                    memberView.HideButton = memberHideBtn;
-                    memberView.Group = entry;
-                    memberRowViews.Add(memberView);
-
-                    activeRows.Add(blockRow);
                 }
             }
 
@@ -505,13 +385,179 @@ namespace OutlinerSpace
             float neededHeight = cursorY + BOTTOM_PADDING;
             float finalHeight = (neededHeight > minHeight) ? neededHeight : minHeight;
             contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, finalHeight);
+            ClampContentScrollPosition(finalHeight, minHeight);
 
             if (scrollBackdrop != null)
             {
                 scrollBackdrop.transform.SetAsFirstSibling();
             }
 
-            UpdateRowVisuals(true);
+            lastVisualSelectionVersion = BlockSelectionHelper.SelectionVersion;
+            lastVisualVisibilityVersion = BlockVisibilityHelper.VisibilityVersion;
+            visualsDirty = false;
+
+            HashSet<BlockBehaviour> selectedSet = BlockSelectionHelper.BuildSelectedSet();
+            rowPool.SetLayoutsAndRefresh(rowLayouts, selectedSet);
+        }
+
+        private static void ClampContentScrollPosition(float contentHeight, float viewportHeight)
+        {
+            if (contentRect == null) return;
+            if (!Mathf.Approximately(contentRect.anchorMin.y, 1f) || !Mathf.Approximately(contentRect.anchorMax.y, 1f))
+            {
+                return;
+            }
+
+            float maxScroll = Mathf.Max(0f, contentHeight - viewportHeight);
+            Vector2 pos = contentRect.anchoredPosition;
+            float clampedY = Mathf.Clamp(pos.y, 0f, maxScroll);
+            if (!Mathf.Approximately(pos.y, clampedY))
+            {
+                contentRect.anchoredPosition = new Vector2(pos.x, clampedY);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 仮想プール行コールバック
+        // ------------------------------------------------------------------
+
+        private static void BindPooledRow(int dataIndex, PooledRowItem item)
+        {
+            if (dataIndex < 0 || dataIndex >= rows.Count || item == null) return;
+
+            RowData data = rows[dataIndex];
+            if (data == null) return;
+
+            if (data.CachedLabel == null)
+            {
+                if (data.IsGroupHeader)
+                {
+                    int cnt = (data.MemberEntries != null) ? data.MemberEntries.Count : 0;
+                    data.CachedLabel = data.Group.Name + " (" + cnt + ")";
+                }
+                else
+                {
+                    int partCount = (data.BlockEntry != null) ? data.BlockEntry.Count : 1;
+                    data.CachedLabel = ElementTemplates.FormatBlockLabel(data.PlacementIndex, data.Rep, partCount);
+                }
+            }
+
+            if (item.LabelText != null && item.LabelText.text != data.CachedLabel)
+            {
+                item.LabelText.text = data.CachedLabel;
+            }
+
+            if (data.IsGroupHeader && item.ExpandIconRect != null && data.Group != null)
+            {
+                float angleZ = data.Group.IsExpanded ? 0f : UIController.COLLAPSED_ICON_ANGLE_Z;
+                Vector3 euler = item.ExpandIconRect.localEulerAngles;
+                if (!Mathf.Approximately(euler.z, angleZ))
+                {
+                    item.ExpandIconRect.localEulerAngles = new Vector3(0f, 0f, angleZ);
+                }
+            }
+        }
+
+        private static void UpdatePooledRowVisual(
+            int dataIndex,
+            PooledRowItem item,
+            HashSet<BlockBehaviour> selectedSet)
+        {
+            if (dataIndex < 0 || dataIndex >= rows.Count || item == null) return;
+
+            RowData data = rows[dataIndex];
+            if (data == null) return;
+
+            if (data.IsGroupHeader)
+            {
+                bool isExplicitSelected = BlockSelectionHelper.IsGroupSelected(data.GroupId);
+                bool isDropTarget = isDragging && hasValidDrop && dropIntoGroup && dropTargetGroupId == data.GroupId;
+
+                if (!ElementTemplates.UpdateContainerHeaderVisual(
+                    data.MemberEntries,
+                    isExplicitSelected,
+                    isDropTarget,
+                    item.BackgroundImage,
+                    item.NormalColor,
+                    item.LabelText,
+                    item.NormalTextColor,
+                    item.HideButton,
+                    selectedSet))
+                {
+                    forceRebuild = true;
+                }
+
+                bool isDraggedRow = isDragging && draggingGroupHeaders && draggedGroupIdSet.Contains(data.GroupId);
+                DragDropHelper.SetRowDraggedVisual(item.RowObject, isDraggedRow);
+            }
+            else
+            {
+                if (!ElementTemplates.UpdateBlockRowVisual(
+                    data.BlockEntry,
+                    item.BackgroundImage,
+                    item.NormalColor,
+                    item.LabelText,
+                    item.NormalTextColor,
+                    item.HideButton,
+                    selectedSet))
+                {
+                    forceRebuild = true;
+                }
+
+                bool isDraggedRow = isDragging &&
+                                    !draggingGroupHeaders &&
+                                    data.GroupId == dragSourceGroupId &&
+                                    draggedBlockGuidSet.Contains(data.RepGuid);
+                DragDropHelper.SetRowDraggedVisual(item.RowObject, isDraggedRow);
+            }
+        }
+
+        private static void OnRowClicked(int dataIndex)
+        {
+            if (dataIndex < 0 || dataIndex >= selectableRows.Count) return;
+
+            BlockSelectionHelper.HandleGroupListClick(dataIndex, selectableRows);
+            visualsDirty = true;
+        }
+
+        private static void OnRowHideClicked(int dataIndex)
+        {
+            if (dataIndex < 0 || dataIndex >= rows.Count) return;
+
+            RowData data = rows[dataIndex];
+            if (data == null) return;
+
+            if (data.IsGroupHeader)
+            {
+                bool nextHide = !ElementTemplates.AreAllEntriesHidden(data.MemberEntries);
+                BlockVisibilityHelper.SetGroupHidden(data.MemberEntries, nextHide);
+            }
+            else
+            {
+                bool nextHide = !BlockVisibilityHelper.IsEntryHidden(data.BlockEntry);
+                BlockVisibilityHelper.SetEntryHidden(data.BlockEntry, nextHide);
+            }
+        }
+
+        private static void OnRowExpandClicked(int dataIndex)
+        {
+            if (dataIndex < 0 || dataIndex >= rows.Count) return;
+
+            RowData data = rows[dataIndex];
+            if (data == null || !data.IsGroupHeader || data.Group == null) return;
+
+            data.Group.IsExpanded = !data.Group.IsExpanded;
+            RequestRebuild();
+        }
+
+        private static void OnRowFocusClicked(int dataIndex)
+        {
+            if (dataIndex < 0 || dataIndex >= rows.Count) return;
+
+            RowData data = rows[dataIndex];
+            if (data == null || data.IsGroupHeader || data.Rep == null) return;
+
+            CameraHelper.FocusBlock(data.Rep);
         }
 
         // ------------------------------------------------------------------
@@ -521,13 +567,15 @@ namespace OutlinerSpace
         private static void OnRowBeginDrag(int rowIndex, PointerEventData eventData)
         {
             if (StatMaster.levelSimulating || !Mod.CanUseMod()) return;
-            if (rowIndex < 0 || rowIndex >= dragRows.Count) return;
+            if (rowIndex < 0 || rowIndex >= rows.Count) return;
 
-            DragRowMeta grabbed = dragRows[rowIndex];
+            RowData grabbed = rows[rowIndex];
             if (grabbed == null) return;
 
             draggedGroupIds.Clear();
+            draggedGroupIdSet.Clear();
             draggedBlockGuids.Clear();
+            draggedBlockGuidSet.Clear();
             dragSourceGroupId = grabbed.GroupId;
 
             if (grabbed.IsGroupHeader)
@@ -540,13 +588,13 @@ namespace OutlinerSpace
                     List<string> selectedGroups = BlockSelectionHelper.GetSelectedUserGroupIds();
                     for (int i = 0; i < selectedGroups.Count; i++)
                     {
-                        if (!draggedGroupIds.Contains(selectedGroups[i]))
+                        if (draggedGroupIdSet.Add(selectedGroups[i]))
                         {
                             draggedGroupIds.Add(selectedGroups[i]);
                         }
                     }
                 }
-                else
+                else if (draggedGroupIdSet.Add(grabbed.GroupId))
                 {
                     draggedGroupIds.Add(grabbed.GroupId);
                 }
@@ -561,27 +609,26 @@ namespace OutlinerSpace
 
                 if (selectedSet.Contains(grabbed.RepGuid))
                 {
-                    HashSet<Guid> added = new HashSet<Guid>();
-                    for (int i = 0; i < dragRows.Count; i++)
+                    for (int i = 0; i < rows.Count; i++)
                     {
-                        DragRowMeta m = dragRows[i];
+                        RowData m = rows[i];
                         if (m != null && !m.IsGroupHeader &&
                             m.GroupId == dragSourceGroupId &&
                             selectedSet.Contains(m.RepGuid) &&
-                            added.Add(m.RepGuid))
+                            draggedBlockGuidSet.Add(m.RepGuid))
                         {
                             draggedBlockGuids.Add(m.RepGuid);
                         }
                     }
                     for (int i = 0; i < selectedGuids.Count; i++)
                     {
-                        if (added.Add(selectedGuids[i]))
+                        if (draggedBlockGuidSet.Add(selectedGuids[i]))
                         {
                             draggedBlockGuids.Add(selectedGuids[i]);
                         }
                     }
                 }
-                else if (grabbed.RepGuid != Guid.Empty)
+                else if (grabbed.RepGuid != Guid.Empty && draggedBlockGuidSet.Add(grabbed.RepGuid))
                 {
                     draggedBlockGuids.Add(grabbed.RepGuid);
                 }
@@ -589,13 +636,14 @@ namespace OutlinerSpace
                 if (draggedBlockGuids.Count == 0) return;
             }
 
+            rowPool.PinRow(rowIndex);
             isDragging = true;
             lastDragEventData = eventData;
             hasValidDrop = false;
             dropIntoGroup = false;
             DragDropHelper.SetDragging(true);
-            ApplyDraggedRowVisuals(true);
             UpdateDropPreview(eventData);
+            UpdateRowVisuals(true);
         }
 
         private static void OnRowDrag(int rowIndex, PointerEventData eventData)
@@ -663,10 +711,6 @@ namespace OutlinerSpace
 
         private static void CancelDrag()
         {
-            if (isDragging)
-            {
-                ApplyDraggedRowVisuals(false);
-            }
             isDragging = false;
             draggingGroupHeaders = false;
             dragSourceGroupId = "";
@@ -678,36 +722,13 @@ namespace OutlinerSpace
             dropInsertAfter = false;
             lastDragEventData = null;
             draggedGroupIds.Clear();
+            draggedGroupIdSet.Clear();
             draggedBlockGuids.Clear();
+            draggedBlockGuidSet.Clear();
+            rowPool.UnpinAll();
             DragDropHelper.SetDragging(false);
             DragDropHelper.HideInsertLine(insertLineRect);
             visualsDirty = true;
-        }
-
-        private static void ApplyDraggedRowVisuals(bool dimmed)
-        {
-            for (int i = 0; i < dragRows.Count; i++)
-            {
-                DragRowMeta m = dragRows[i];
-                if (m == null || m.RowObject == null) continue;
-
-                bool isTarget = false;
-                if (dimmed)
-                {
-                    if (draggingGroupHeaders)
-                    {
-                        isTarget = m.IsGroupHeader && draggedGroupIds.Contains(m.GroupId);
-                    }
-                    else
-                    {
-                        isTarget = !m.IsGroupHeader &&
-                                   m.GroupId == dragSourceGroupId &&
-                                   draggedBlockGuids.Contains(m.RepGuid);
-                    }
-                }
-
-                DragDropHelper.SetRowDraggedVisual(m.RowObject, isTarget);
-            }
         }
 
         private static void UpdateDropPreview(PointerEventData eventData)
@@ -719,7 +740,7 @@ namespace OutlinerSpace
             dropAnchorGuid = Guid.Empty;
             dropInsertAfter = false;
 
-            if (!isDragging || dragRows.Count == 0)
+            if (!isDragging || rows.Count == 0)
             {
                 DragDropHelper.HideInsertLine(insertLineRect);
                 return;
@@ -772,23 +793,15 @@ namespace OutlinerSpace
                 return;
             }
 
-            // ブロック行のグループ間移動・並び替え
-            DragRowMeta hitRow = null;
-            for (int i = 0; i < dragRows.Count; i++)
+            // ブロック行のグループ間移動・並び替え（二分探索）
+            int hitIdx = rowPool.FindRowIndexAtY(yFromTop, halfSpacing);
+            if (hitIdx < 0 || hitIdx >= rows.Count)
             {
-                DragRowMeta m = dragRows[i];
-                if (m == null) continue;
+                hitIdx = rows.Count - 1;
+            }
 
-                if (yFromTop <= m.BottomY + halfSpacing)
-                {
-                    hitRow = m;
-                    break;
-                }
-            }
-            if (hitRow == null)
-            {
-                hitRow = dragRows[dragRows.Count - 1];
-            }
+            RowData hitRow = rows[hitIdx];
+            VirtualRowLayout hitLayout = rowLayouts[hitIdx];
 
             if (hitRow.IsVirtualGroup)
             {
@@ -815,8 +828,8 @@ namespace OutlinerSpace
                 return;
             }
 
-            float height = Mathf.Max(1f, hitRow.BottomY - hitRow.TopY);
-            float rel = Mathf.Clamp01((yFromTop - hitRow.TopY) / height);
+            float height = Mathf.Max(1f, hitLayout.BottomY - hitLayout.TopY);
+            float rel = Mathf.Clamp01((yFromTop - hitLayout.TopY) / height);
 
             hasValidDrop = true;
             dropIntoGroup = false;
@@ -824,17 +837,17 @@ namespace OutlinerSpace
             dropAnchorGuid = hitRow.RepGuid;
             dropInsertAfter = (rel >= 0.5f);
 
-            float memberLineY = dropInsertAfter ? (hitRow.BottomY + halfSpacing) : (hitRow.TopY - halfSpacing);
+            float memberLineY = dropInsertAfter ? (hitLayout.BottomY + halfSpacing) : (hitLayout.TopY - halfSpacing);
             DragDropHelper.ShowInsertLine(insertLineRect, ElementTemplates.BlockMetrics, memberLineY, MEMBER_INDENT_X);
         }
 
         // ------------------------------------------------------------------
-        // 表示更新・破棄
+        // 表示更新・クリア
         // ------------------------------------------------------------------
 
         private static void UpdateRowVisuals(bool force)
         {
-            if (groupRowViews.Count == 0 && memberRowViews.Count == 0) return;
+            if (rows.Count == 0) return;
 
             int selVer = BlockSelectionHelper.SelectionVersion;
             int visVer = BlockVisibilityHelper.VisibilityVersion;
@@ -851,63 +864,15 @@ namespace OutlinerSpace
             visualsDirty = false;
 
             HashSet<BlockBehaviour> selectedSet = BlockSelectionHelper.BuildSelectedSet();
-
-            for (int i = 0; i < memberRowViews.Count; i++)
-            {
-                MemberRowView view = memberRowViews[i];
-                if (view == null) continue;
-
-                if (!ElementTemplates.UpdateBlockRowVisual(
-                    view.Group,
-                    view.BackgroundImage,
-                    view.NormalColor,
-                    view.LabelText,
-                    view.NormalTextColor,
-                    view.HideButton,
-                    selectedSet))
-                {
-                    forceRebuild = true;
-                    return;
-                }
-            }
-
-            for (int i = 0; i < groupRowViews.Count; i++)
-            {
-                GroupRowView view = groupRowViews[i];
-                if (view == null) continue;
-
-                bool isExplicitSelected = BlockSelectionHelper.IsGroupSelected(view.GroupId);
-                bool isDropTarget = isDragging && hasValidDrop && dropIntoGroup && dropTargetGroupId == view.GroupId;
-
-                if (!ElementTemplates.UpdateContainerHeaderVisual(
-                    view.MemberEntries,
-                    isExplicitSelected,
-                    isDropTarget,
-                    view.BackgroundImage,
-                    view.NormalColor,
-                    view.LabelText,
-                    view.NormalTextColor,
-                    view.HideButton,
-                    selectedSet))
-                {
-                    forceRebuild = true;
-                    return;
-                }
-            }
+            rowPool.UpdateVisibleVisuals(selectedSet);
         }
 
-        private static void DestroyActiveRows()
+        private static void ClearDataLists()
         {
-            for (int i = 0; i < activeRows.Count; i++)
-            {
-                ElementTemplates.DestroyGameObjectSafe(activeRows[i]);
-            }
-            activeRows.Clear();
+            rows.Clear();
+            rowLayouts.Clear();
             activeGroups.Clear();
-            groupRowViews.Clear();
-            memberRowViews.Clear();
             selectableRows.Clear();
-            dragRows.Clear();
             userGroupSpans.Clear();
         }
     }

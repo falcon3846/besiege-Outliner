@@ -23,42 +23,23 @@ namespace OutlinerSpace
         private const float INDENT_STEP_X = 16f;
         private const float MAX_INDENT_X = 96f;
 
-        private class FolderRowView
+        private class RowData
         {
-            public string FolderId;
-            public Image BackgroundImage;
-            public Color NormalColor;
-            public Text LabelText;
-            public Color NormalTextColor;
-            public HideButtonRefs HideButton;
-            public List<List<BlockBehaviour>> DescendantEntries;
-        }
-
-        private class BlockRowView
-        {
-            public Image BackgroundImage;
-            public Color NormalColor;
-            public Text LabelText;
-            public Color NormalTextColor;
-            public HideButtonRefs HideButton;
-            public List<BlockBehaviour> Group;
-        }
-
-        private class DragRowMeta
-        {
-            public GameObject RowObject;
             public bool IsFolder;
+            public OutlinerFolderData Folder;
             public string FolderId;
+            public List<List<BlockBehaviour>> DescendantEntries;
+            public List<BlockBehaviour> BlockEntry;
+            public BlockBehaviour Rep;
             public Guid RepGuid;
+            public int PlacementIndex;
             public bool IsCoreBlock;
             public bool ContainsCoreBlock;
             public bool IsExpanded;
             public string ParentFolderId;
             public int IndexInParent;
             public int Depth;
-            public float TopY;
-            public float BottomY;
-            public float IndentX;
+            public string CachedLabel;
         }
 
         private static RectTransform scrollViewRect;
@@ -68,11 +49,10 @@ namespace OutlinerSpace
         private static GameObject scrollBackdrop;
         private static RectTransform insertLineRect;
 
-        private static readonly List<GameObject> activeRows = new List<GameObject>();
-        private static readonly List<FolderRowView> folderRowViews = new List<FolderRowView>();
-        private static readonly List<BlockRowView> blockRowViews = new List<BlockRowView>();
+        private static readonly VirtualRowPool rowPool = new VirtualRowPool();
+        private static readonly List<RowData> rows = new List<RowData>();
+        private static readonly List<VirtualRowLayout> rowLayouts = new List<VirtualRowLayout>();
         private static readonly List<HierarchySelectableRow> selectableRows = new List<HierarchySelectableRow>();
-        private static readonly List<DragRowMeta> dragRows = new List<DragRowMeta>();
 
         // ドラッグ状態
         private static bool isDragging = false;
@@ -93,6 +73,11 @@ namespace OutlinerSpace
         private static int lastVisualSelectionVersion = -1;
         private static int lastVisualVisibilityVersion = -1;
         private static bool visualsDirty = true;
+
+        public static bool NeedsImmediateRefresh
+        {
+            get { return forceRebuild; }
+        }
 
         public static void BindUI(Transform projectRoot)
         {
@@ -129,6 +114,24 @@ namespace OutlinerSpace
             scrollBackdrop = ElementTemplates.InstantiateScrollBackdrop(contentRect, "ScrollBackdrop");
             insertLineRect = DragDropHelper.CreateInsertLine(contentRect, "HierarchyInsertLine");
 
+            rowPool.Configure(
+                contentRect,
+                viewportRect,
+                scrollViewRect,
+                "HierarchyRow",
+                true,
+                OnRowClicked,
+                OnRowHideClicked,
+                OnRowExpandClicked,
+                OnRowFocusClicked,
+                OnRowBeginDrag,
+                OnRowDrag,
+                OnRowEndDrag,
+                OnRowCancelDrag,
+                BindPooledRow,
+                UpdatePooledRowVisual
+            );
+
             forceRebuild = true;
             RefreshIfNeeded(null);
         }
@@ -136,7 +139,8 @@ namespace OutlinerSpace
         public static void ClearUI()
         {
             CancelDrag();
-            DestroyActiveRows();
+            rowPool.Clear();
+            ClearDataLists();
             ElementTemplates.DestroyGameObjectSafe(scrollBackdrop);
             scrollBackdrop = null;
             if (insertLineRect != null)
@@ -161,11 +165,6 @@ namespace OutlinerSpace
             forceRebuild = true;
         }
 
-        public static bool NeedsImmediateRefresh
-        {
-            get { return forceRebuild; }
-        }
-
         public static void Tick(List<BlockBehaviour> blocks)
         {
             if (contentRect == null || !ElementTemplates.HasBlockTemplate) return;
@@ -180,7 +179,12 @@ namespace OutlinerSpace
                 else if (lastDragEventData != null &&
                          DragDropHelper.UpdateEdgeAutoScroll(scrollRect, viewportRect, contentRect, lastDragEventData))
                 {
+                    rowPool.UpdateViewport();
                     UpdateDropPreview(lastDragEventData);
+                }
+                else
+                {
+                    rowPool.UpdateViewport();
                 }
 
                 UpdateRowVisuals(true);
@@ -191,6 +195,7 @@ namespace OutlinerSpace
             {
                 RefreshIfNeeded(blocks);
             }
+            rowPool.UpdateViewport();
             UpdateRowVisuals(false);
         }
 
@@ -222,17 +227,17 @@ namespace OutlinerSpace
 
         private static void RebuildHierarchyList(List<BlockBehaviour> allBlocks)
         {
-            DestroyActiveRows();
+            ClearDataLists();
 
-            List<ResolvedHierarchyRow> rows = OutlinerState.BuildResolvedHierarchy(allBlocks);
+            List<ResolvedHierarchyRow> resolvedRows = OutlinerState.BuildResolvedHierarchy(allBlocks);
             RowMetrics fileMetrics = ElementTemplates.FileMetrics;
             RowMetrics blockMetrics = ElementTemplates.BlockMetrics;
             float spacing = ElementTemplates.RowSpacing;
             float cursorY = ElementTemplates.TopPadding;
 
-            for (int i = 0; i < rows.Count; i++)
+            for (int i = 0; i < resolvedRows.Count; i++)
             {
-                ResolvedHierarchyRow row = rows[i];
+                ResolvedHierarchyRow row = resolvedRows[i];
                 if (row == null) continue;
 
                 float indentX = Mathf.Min(row.Depth * INDENT_STEP_X, MAX_INDENT_X);
@@ -242,102 +247,34 @@ namespace OutlinerSpace
                     if (row.Folder == null || !ElementTemplates.HasFileTemplate) continue;
 
                     OutlinerFolderData folder = row.Folder;
-                    GameObject folderObj = ElementTemplates.InstantiateFileRow(
-                        contentRect,
-                        "HierarchyFolder_" + (i + 1)
-                    );
-                    if (folderObj == null) continue;
-
                     float topY = cursorY;
-                    ElementTemplates.ApplyRowRect(
-                        folderObj.GetComponent<RectTransform>(),
-                        fileMetrics,
-                        topY,
-                        indentX
-                    );
                     float bottomY = topY + fileMetrics.Height;
                     cursorY = bottomY + spacing;
 
-                    Text folderText = ElementTemplates.FindRowText(folderObj.transform);
-                    Color normalTextColor = Color.black;
-                    if (folderText != null)
-                    {
-                        folderText.text = folder.Name + " (" + row.DescendantEntries.Count + ")";
-                        normalTextColor = folderText.color;
-                    }
+                    RowData folderData = new RowData();
+                    folderData.IsFolder = true;
+                    folderData.Folder = folder;
+                    folderData.FolderId = folder.Id;
+                    folderData.DescendantEntries = row.DescendantEntries;
+                    folderData.ContainsCoreBlock = row.ContainsCoreBlock;
+                    folderData.IsExpanded = folder.IsExpanded;
+                    folderData.ParentFolderId = (row.ParentFolderId != null) ? row.ParentFolderId : "";
+                    folderData.IndexInParent = row.IndexInParent;
+                    folderData.Depth = row.Depth;
+                    rows.Add(folderData);
 
-                    Image folderBg = folderObj.GetComponent<Image>();
-                    Color normalColor = (folderBg != null) ? folderBg.color : Color.clear;
+                    VirtualRowLayout folderLayout = new VirtualRowLayout();
+                    folderLayout.IsFileRow = true;
+                    folderLayout.TopY = topY;
+                    folderLayout.BottomY = bottomY;
+                    folderLayout.IndentX = indentX;
+                    rowLayouts.Add(folderLayout);
 
-                    int rowIndex = selectableRows.Count;
                     HierarchySelectableRow selRow = new HierarchySelectableRow();
                     selRow.IsFolder = true;
                     selRow.FolderId = folder.Id;
                     selRow.MemberEntries = row.DescendantEntries;
                     selectableRows.Add(selRow);
-
-                    DragRowMeta meta = new DragRowMeta();
-                    meta.RowObject = folderObj;
-                    meta.IsFolder = true;
-                    meta.FolderId = folder.Id;
-                    meta.ContainsCoreBlock = row.ContainsCoreBlock;
-                    meta.IsExpanded = folder.IsExpanded;
-                    meta.ParentFolderId = (row.ParentFolderId != null) ? row.ParentFolderId : "";
-                    meta.IndexInParent = row.IndexInParent;
-                    meta.Depth = row.Depth;
-                    meta.TopY = topY;
-                    meta.BottomY = bottomY;
-                    meta.IndentX = indentX;
-                    dragRows.Add(meta);
-
-                    int capturedIndex = rowIndex;
-                    ElementTemplates.AttachRowClick(folderObj, folderBg, delegate
-                    {
-                        BlockSelectionHelper.HandleHierarchyListClick(capturedIndex, selectableRows);
-                        visualsDirty = true;
-                    });
-
-                    DragDropHelper.AttachDragHandle(
-                        folderObj.transform,
-                        capturedIndex,
-                        OnRowBeginDrag,
-                        OnRowDrag,
-                        OnRowEndDrag,
-                        OnRowCancelDrag
-                    );
-
-                    HideButtonRefs hideBtn = ElementTemplates.FindHideButton(folderObj.transform);
-                    if (hideBtn.Button != null)
-                    {
-                        ElementTemplates.DisableNavigation(hideBtn.Button);
-
-                        List<List<BlockBehaviour>> capturedDescendants = row.DescendantEntries;
-                        hideBtn.Button.onClick.AddListener(delegate
-                        {
-                            bool nextHide = !ElementTemplates.AreAllEntriesHidden(capturedDescendants);
-                            BlockVisibilityHelper.SetGroupHidden(capturedDescendants, nextHide);
-                        });
-                    }
-                    ElementTemplates.ApplyHideIcons(hideBtn, ElementTemplates.AreAllEntriesHidden(row.DescendantEntries));
-
-                    OutlinerFolderData capturedFolder = folder;
-                    ElementTemplates.BindExpandButton(folderObj.transform, folder.IsExpanded, delegate
-                    {
-                        capturedFolder.IsExpanded = !capturedFolder.IsExpanded;
-                        RequestRebuild();
-                    });
-
-                    FolderRowView folderView = new FolderRowView();
-                    folderView.FolderId = folder.Id;
-                    folderView.BackgroundImage = folderBg;
-                    folderView.NormalColor = normalColor;
-                    folderView.LabelText = folderText;
-                    folderView.NormalTextColor = normalTextColor;
-                    folderView.HideButton = hideBtn;
-                    folderView.DescendantEntries = row.DescendantEntries;
-                    folderRowViews.Add(folderView);
-
-                    activeRows.Add(folderObj);
                 }
                 else
                 {
@@ -345,99 +282,35 @@ namespace OutlinerSpace
                     if (entry == null || entry.Count == 0 || entry[0] == null) continue;
 
                     BlockBehaviour rep = entry[0];
-                    GameObject blockObj = ElementTemplates.InstantiateBlockRow(
-                        contentRect,
-                        "HierarchyRow_" + (i + 1)
-                    );
-                    if (blockObj == null) continue;
-
                     float topY = cursorY;
-                    ElementTemplates.ApplyRowRect(
-                        blockObj.GetComponent<RectTransform>(),
-                        blockMetrics,
-                        topY,
-                        indentX
-                    );
                     float bottomY = topY + blockMetrics.Height;
                     cursorY = bottomY + spacing;
 
-                    Text labelText = ElementTemplates.FindRowText(blockObj.transform);
-                    Color normalTextColor = Color.white;
-                    if (labelText != null)
-                    {
-                        labelText.text = ElementTemplates.FormatBlockLabel(row.PlacementIndex, rep, entry.Count);
-                        normalTextColor = labelText.color;
-                    }
+                    RowData blockData = new RowData();
+                    blockData.IsFolder = false;
+                    blockData.BlockEntry = entry;
+                    blockData.Rep = rep;
+                    blockData.RepGuid = rep.Guid;
+                    blockData.PlacementIndex = row.PlacementIndex;
+                    blockData.IsCoreBlock = row.ContainsCoreBlock;
+                    blockData.ContainsCoreBlock = row.ContainsCoreBlock;
+                    blockData.ParentFolderId = (row.ParentFolderId != null) ? row.ParentFolderId : "";
+                    blockData.IndexInParent = row.IndexInParent;
+                    blockData.Depth = row.Depth;
+                    rows.Add(blockData);
 
-                    Image bgImage = blockObj.GetComponent<Image>();
-                    Color normalColor = (bgImage != null) ? bgImage.color : Color.clear;
+                    VirtualRowLayout blockLayout = new VirtualRowLayout();
+                    blockLayout.IsFileRow = false;
+                    blockLayout.TopY = topY;
+                    blockLayout.BottomY = bottomY;
+                    blockLayout.IndentX = indentX;
+                    rowLayouts.Add(blockLayout);
 
-                    int rowIndex = selectableRows.Count;
                     HierarchySelectableRow selRow = new HierarchySelectableRow();
                     selRow.IsFolder = false;
                     selRow.RepGuid = rep.Guid;
                     selRow.Blocks = entry;
                     selectableRows.Add(selRow);
-
-                    DragRowMeta meta = new DragRowMeta();
-                    meta.RowObject = blockObj;
-                    meta.IsFolder = false;
-                    meta.RepGuid = rep.Guid;
-                    meta.IsCoreBlock = row.ContainsCoreBlock;
-                    meta.ContainsCoreBlock = row.ContainsCoreBlock;
-                    meta.ParentFolderId = (row.ParentFolderId != null) ? row.ParentFolderId : "";
-                    meta.IndexInParent = row.IndexInParent;
-                    meta.Depth = row.Depth;
-                    meta.TopY = topY;
-                    meta.BottomY = bottomY;
-                    meta.IndentX = indentX;
-                    dragRows.Add(meta);
-
-                    int capturedIndex = rowIndex;
-                    BlockBehaviour capturedRep = rep;
-                    ElementTemplates.AttachRowClick(blockObj, bgImage, delegate
-                    {
-                        BlockSelectionHelper.HandleHierarchyListClick(capturedIndex, selectableRows);
-                        visualsDirty = true;
-                    });
-                    ElementTemplates.BindChildButtonClick(blockObj.transform, "BlockButton", delegate
-                    {
-                        CameraHelper.FocusBlock(capturedRep);
-                    });
-
-                    DragDropHelper.AttachDragHandle(
-                        blockObj.transform,
-                        capturedIndex,
-                        OnRowBeginDrag,
-                        OnRowDrag,
-                        OnRowEndDrag,
-                        OnRowCancelDrag
-                    );
-
-                    HideButtonRefs hideBtn = ElementTemplates.FindHideButton(blockObj.transform);
-                    if (hideBtn.Button != null)
-                    {
-                        ElementTemplates.DisableNavigation(hideBtn.Button);
-
-                        List<BlockBehaviour> capturedEntry = entry;
-                        hideBtn.Button.onClick.AddListener(delegate
-                        {
-                            bool nextHide = !BlockVisibilityHelper.IsEntryHidden(capturedEntry);
-                            BlockVisibilityHelper.SetEntryHidden(capturedEntry, nextHide);
-                        });
-                    }
-                    ElementTemplates.ApplyHideIcons(hideBtn, BlockVisibilityHelper.IsEntryHidden(entry));
-
-                    BlockRowView blockView = new BlockRowView();
-                    blockView.BackgroundImage = bgImage;
-                    blockView.NormalColor = normalColor;
-                    blockView.LabelText = labelText;
-                    blockView.NormalTextColor = normalTextColor;
-                    blockView.HideButton = hideBtn;
-                    blockView.Group = entry;
-                    blockRowViews.Add(blockView);
-
-                    activeRows.Add(blockObj);
                 }
             }
 
@@ -445,13 +318,176 @@ namespace OutlinerSpace
             float neededHeight = cursorY + BOTTOM_PADDING;
             float finalHeight = (neededHeight > minHeight) ? neededHeight : minHeight;
             contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, finalHeight);
+            ClampContentScrollPosition(finalHeight, minHeight);
 
             if (scrollBackdrop != null)
             {
                 scrollBackdrop.transform.SetAsFirstSibling();
             }
 
-            UpdateRowVisuals(true);
+            lastVisualSelectionVersion = BlockSelectionHelper.SelectionVersion;
+            lastVisualVisibilityVersion = BlockVisibilityHelper.VisibilityVersion;
+            visualsDirty = false;
+
+            HashSet<BlockBehaviour> selectedSet = BlockSelectionHelper.BuildSelectedSet();
+            rowPool.SetLayoutsAndRefresh(rowLayouts, selectedSet);
+        }
+
+        private static void ClampContentScrollPosition(float contentHeight, float viewportHeight)
+        {
+            if (contentRect == null) return;
+            if (!Mathf.Approximately(contentRect.anchorMin.y, 1f) || !Mathf.Approximately(contentRect.anchorMax.y, 1f))
+            {
+                return;
+            }
+
+            float maxScroll = Mathf.Max(0f, contentHeight - viewportHeight);
+            Vector2 pos = contentRect.anchoredPosition;
+            float clampedY = Mathf.Clamp(pos.y, 0f, maxScroll);
+            if (!Mathf.Approximately(pos.y, clampedY))
+            {
+                contentRect.anchoredPosition = new Vector2(pos.x, clampedY);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 仮想プール行コールバック
+        // ------------------------------------------------------------------
+
+        private static void BindPooledRow(int dataIndex, PooledRowItem item)
+        {
+            if (dataIndex < 0 || dataIndex >= rows.Count || item == null) return;
+
+            RowData data = rows[dataIndex];
+            if (data == null) return;
+
+            if (data.CachedLabel == null)
+            {
+                if (data.IsFolder)
+                {
+                    int cnt = (data.DescendantEntries != null) ? data.DescendantEntries.Count : 0;
+                    data.CachedLabel = data.Folder.Name + " (" + cnt + ")";
+                }
+                else
+                {
+                    int partCount = (data.BlockEntry != null) ? data.BlockEntry.Count : 1;
+                    data.CachedLabel = ElementTemplates.FormatBlockLabel(data.PlacementIndex, data.Rep, partCount);
+                }
+            }
+
+            if (item.LabelText != null && item.LabelText.text != data.CachedLabel)
+            {
+                item.LabelText.text = data.CachedLabel;
+            }
+
+            if (data.IsFolder && item.ExpandIconRect != null && data.Folder != null)
+            {
+                float angleZ = data.Folder.IsExpanded ? 0f : UIController.COLLAPSED_ICON_ANGLE_Z;
+                Vector3 euler = item.ExpandIconRect.localEulerAngles;
+                if (!Mathf.Approximately(euler.z, angleZ))
+                {
+                    item.ExpandIconRect.localEulerAngles = new Vector3(0f, 0f, angleZ);
+                }
+            }
+        }
+
+        private static void UpdatePooledRowVisual(
+            int dataIndex,
+            PooledRowItem item,
+            HashSet<BlockBehaviour> selectedSet)
+        {
+            if (dataIndex < 0 || dataIndex >= rows.Count || item == null) return;
+
+            RowData data = rows[dataIndex];
+            if (data == null) return;
+
+            if (data.IsFolder)
+            {
+                bool isExplicitSelected = BlockSelectionHelper.IsFolderSelected(data.FolderId);
+                bool isDropTarget = isDragging && hasValidDrop && dropIntoFolder && dropTargetParentId == data.FolderId;
+
+                if (!ElementTemplates.UpdateContainerHeaderVisual(
+                    data.DescendantEntries,
+                    isExplicitSelected,
+                    isDropTarget,
+                    item.BackgroundImage,
+                    item.NormalColor,
+                    item.LabelText,
+                    item.NormalTextColor,
+                    item.HideButton,
+                    selectedSet))
+                {
+                    forceRebuild = true;
+                }
+
+                bool isDraggedRow = isDragging && draggedFolderIds.Contains(data.FolderId);
+                DragDropHelper.SetRowDraggedVisual(item.RowObject, isDraggedRow);
+            }
+            else
+            {
+                if (!ElementTemplates.UpdateBlockRowVisual(
+                    data.BlockEntry,
+                    item.BackgroundImage,
+                    item.NormalColor,
+                    item.LabelText,
+                    item.NormalTextColor,
+                    item.HideButton,
+                    selectedSet))
+                {
+                    forceRebuild = true;
+                }
+
+                bool isDraggedRow = isDragging && draggedBlockGuids.Contains(data.RepGuid);
+                DragDropHelper.SetRowDraggedVisual(item.RowObject, isDraggedRow);
+            }
+        }
+
+        private static void OnRowClicked(int dataIndex)
+        {
+            if (dataIndex < 0 || dataIndex >= selectableRows.Count) return;
+
+            BlockSelectionHelper.HandleHierarchyListClick(dataIndex, selectableRows);
+            visualsDirty = true;
+        }
+
+        private static void OnRowHideClicked(int dataIndex)
+        {
+            if (dataIndex < 0 || dataIndex >= rows.Count) return;
+
+            RowData data = rows[dataIndex];
+            if (data == null) return;
+
+            if (data.IsFolder)
+            {
+                bool nextHide = !ElementTemplates.AreAllEntriesHidden(data.DescendantEntries);
+                BlockVisibilityHelper.SetGroupHidden(data.DescendantEntries, nextHide);
+            }
+            else
+            {
+                bool nextHide = !BlockVisibilityHelper.IsEntryHidden(data.BlockEntry);
+                BlockVisibilityHelper.SetEntryHidden(data.BlockEntry, nextHide);
+            }
+        }
+
+        private static void OnRowExpandClicked(int dataIndex)
+        {
+            if (dataIndex < 0 || dataIndex >= rows.Count) return;
+
+            RowData data = rows[dataIndex];
+            if (data == null || !data.IsFolder || data.Folder == null) return;
+
+            data.Folder.IsExpanded = !data.Folder.IsExpanded;
+            RequestRebuild();
+        }
+
+        private static void OnRowFocusClicked(int dataIndex)
+        {
+            if (dataIndex < 0 || dataIndex >= rows.Count) return;
+
+            RowData data = rows[dataIndex];
+            if (data == null || data.IsFolder || data.Rep == null) return;
+
+            CameraHelper.FocusBlock(data.Rep);
         }
 
         // ------------------------------------------------------------------
@@ -461,12 +497,12 @@ namespace OutlinerSpace
         private static void OnRowBeginDrag(int rowIndex, PointerEventData eventData)
         {
             if (StatMaster.levelSimulating || !Mod.CanUseMod()) return;
-            if (rowIndex < 0 || rowIndex >= dragRows.Count) return;
+            if (rowIndex < 0 || rowIndex >= rows.Count) return;
 
             Machine machine = Machine.Active();
             if (machine == null || machine.BuildingBlocks == null) return;
 
-            DragRowMeta grabbed = dragRows[rowIndex];
+            RowData grabbed = rows[rowIndex];
             if (grabbed == null) return;
 
             List<Guid> selectedGuids = BlockSelectionHelper.GetSelectedLogicalRepGuids(machine.BuildingBlocks);
@@ -480,9 +516,9 @@ namespace OutlinerSpace
             List<OutlinerChildRef> rawItems = new List<OutlinerChildRef>();
             if (grabbedIsSelected)
             {
-                for (int i = 0; i < dragRows.Count; i++)
+                for (int i = 0; i < rows.Count; i++)
                 {
-                    DragRowMeta m = dragRows[i];
+                    RowData m = rows[i];
                     if (m == null) continue;
 
                     if (m.IsFolder && BlockSelectionHelper.IsFolderSelected(m.FolderId))
@@ -547,9 +583,9 @@ namespace OutlinerSpace
             }
 
             draggedContainsCore = false;
-            for (int i = 0; i < dragRows.Count; i++)
+            for (int i = 0; i < rows.Count; i++)
             {
-                DragRowMeta m = dragRows[i];
+                RowData m = rows[i];
                 if (m == null || !m.ContainsCoreBlock) continue;
 
                 if (m.IsFolder ? draggedFolderIds.Contains(m.FolderId) : draggedBlockGuids.Contains(m.RepGuid))
@@ -559,13 +595,14 @@ namespace OutlinerSpace
                 }
             }
 
+            rowPool.PinRow(rowIndex);
             isDragging = true;
             lastDragEventData = eventData;
             hasValidDrop = false;
             dropIntoFolder = false;
             DragDropHelper.SetDragging(true);
-            ApplyDraggedRowVisuals(true);
             UpdateDropPreview(eventData);
+            UpdateRowVisuals(true);
         }
 
         private static void OnRowDrag(int rowIndex, PointerEventData eventData)
@@ -609,10 +646,6 @@ namespace OutlinerSpace
 
         private static void CancelDrag()
         {
-            if (isDragging)
-            {
-                ApplyDraggedRowVisuals(false);
-            }
             isDragging = false;
             draggedContainsCore = false;
             hasValidDrop = false;
@@ -623,28 +656,10 @@ namespace OutlinerSpace
             draggedItems.Clear();
             draggedFolderIds.Clear();
             draggedBlockGuids.Clear();
+            rowPool.UnpinAll();
             DragDropHelper.SetDragging(false);
             DragDropHelper.HideInsertLine(insertLineRect);
             visualsDirty = true;
-        }
-
-        private static void ApplyDraggedRowVisuals(bool dimmed)
-        {
-            for (int i = 0; i < dragRows.Count; i++)
-            {
-                DragRowMeta m = dragRows[i];
-                if (m == null || m.RowObject == null) continue;
-
-                bool isTarget = false;
-                if (dimmed)
-                {
-                    isTarget = m.IsFolder
-                        ? draggedFolderIds.Contains(m.FolderId)
-                        : draggedBlockGuids.Contains(m.RepGuid);
-                }
-
-                DragDropHelper.SetRowDraggedVisual(m.RowObject, isTarget);
-            }
         }
 
         private static void UpdateDropPreview(PointerEventData eventData)
@@ -654,7 +669,7 @@ namespace OutlinerSpace
             dropTargetParentId = "";
             dropTargetIndex = -1;
 
-            if (!isDragging || dragRows.Count == 0)
+            if (!isDragging || rows.Count == 0)
             {
                 DragDropHelper.HideInsertLine(insertLineRect);
                 return;
@@ -667,21 +682,8 @@ namespace OutlinerSpace
                 return;
             }
 
-            float spacing = ElementTemplates.RowSpacing;
-            float halfSpacing = spacing * 0.5f;
-
-            DragRowMeta hitRow = null;
-            for (int i = 0; i < dragRows.Count; i++)
-            {
-                DragRowMeta m = dragRows[i];
-                if (m == null) continue;
-
-                if (yFromTop <= m.BottomY + halfSpacing)
-                {
-                    hitRow = m;
-                    break;
-                }
-            }
+            float halfSpacing = ElementTemplates.RowSpacing * 0.5f;
+            int hitIdx = rowPool.FindRowIndexAtY(yFromTop, halfSpacing);
 
             string candidateParentId;
             int candidateIndex;
@@ -689,18 +691,20 @@ namespace OutlinerSpace
             float lineY = 0f;
             float lineIndent = 0f;
 
-            if (hitRow == null)
+            if (hitIdx < 0 || hitIdx >= rows.Count)
             {
-                DragRowMeta last = dragRows[dragRows.Count - 1];
+                VirtualRowLayout lastLayout = rowLayouts[rowLayouts.Count - 1];
                 candidateParentId = "";
                 candidateIndex = OutlinerState.CurrentData.GetOrCreateChildren("").Count;
-                lineY = last.BottomY + halfSpacing;
+                lineY = lastLayout.BottomY + halfSpacing;
                 lineIndent = 0f;
             }
             else
             {
-                float height = Mathf.Max(1f, hitRow.BottomY - hitRow.TopY);
-                float rel = Mathf.Clamp01((yFromTop - hitRow.TopY) / height);
+                RowData hitRow = rows[hitIdx];
+                VirtualRowLayout hitLayout = rowLayouts[hitIdx];
+                float height = Mathf.Max(1f, hitLayout.BottomY - hitLayout.TopY);
+                float rel = Mathf.Clamp01((yFromTop - hitLayout.TopY) / height);
 
                 if (hitRow.IsFolder)
                 {
@@ -714,8 +718,8 @@ namespace OutlinerSpace
                         }
                         candidateParentId = hitRow.ParentFolderId;
                         candidateIndex = hitRow.IndexInParent;
-                        lineY = hitRow.TopY - halfSpacing;
-                        lineIndent = hitRow.IndentX;
+                        lineY = hitLayout.TopY - halfSpacing;
+                        lineIndent = hitLayout.IndentX;
                     }
                     else if (rel <= 0.75f)
                     {
@@ -727,15 +731,15 @@ namespace OutlinerSpace
                     {
                         candidateParentId = hitRow.FolderId;
                         candidateIndex = 0;
-                        lineY = hitRow.BottomY + halfSpacing;
+                        lineY = hitLayout.BottomY + halfSpacing;
                         lineIndent = Mathf.Min((hitRow.Depth + 1) * INDENT_STEP_X, MAX_INDENT_X);
                     }
                     else
                     {
                         candidateParentId = hitRow.ParentFolderId;
                         candidateIndex = hitRow.IndexInParent + 1;
-                        lineY = hitRow.BottomY + halfSpacing;
-                        lineIndent = hitRow.IndentX;
+                        lineY = hitLayout.BottomY + halfSpacing;
+                        lineIndent = hitLayout.IndentX;
                     }
                 }
                 else
@@ -745,22 +749,22 @@ namespace OutlinerSpace
                         // コアブロックの上には入れず直下へ補正
                         candidateParentId = hitRow.ParentFolderId;
                         candidateIndex = hitRow.IndexInParent + 1;
-                        lineY = hitRow.BottomY + halfSpacing;
-                        lineIndent = hitRow.IndentX;
+                        lineY = hitLayout.BottomY + halfSpacing;
+                        lineIndent = hitLayout.IndentX;
                     }
                     else if (rel < 0.5f)
                     {
                         candidateParentId = hitRow.ParentFolderId;
                         candidateIndex = hitRow.IndexInParent;
-                        lineY = hitRow.TopY - halfSpacing;
-                        lineIndent = hitRow.IndentX;
+                        lineY = hitLayout.TopY - halfSpacing;
+                        lineIndent = hitLayout.IndentX;
                     }
                     else
                     {
                         candidateParentId = hitRow.ParentFolderId;
                         candidateIndex = hitRow.IndexInParent + 1;
-                        lineY = hitRow.BottomY + halfSpacing;
-                        lineIndent = hitRow.IndentX;
+                        lineY = hitLayout.BottomY + halfSpacing;
+                        lineIndent = hitLayout.IndentX;
                     }
                 }
             }
@@ -787,12 +791,12 @@ namespace OutlinerSpace
         }
 
         // ------------------------------------------------------------------
-        // 表示更新・破棄
+        // 表示更新・クリア
         // ------------------------------------------------------------------
 
         private static void UpdateRowVisuals(bool force)
         {
-            if (folderRowViews.Count == 0 && blockRowViews.Count == 0) return;
+            if (rows.Count == 0) return;
 
             int selVer = BlockSelectionHelper.SelectionVersion;
             int visVer = BlockVisibilityHelper.VisibilityVersion;
@@ -809,62 +813,14 @@ namespace OutlinerSpace
             visualsDirty = false;
 
             HashSet<BlockBehaviour> selectedSet = BlockSelectionHelper.BuildSelectedSet();
-
-            for (int i = 0; i < blockRowViews.Count; i++)
-            {
-                BlockRowView view = blockRowViews[i];
-                if (view == null) continue;
-
-                if (!ElementTemplates.UpdateBlockRowVisual(
-                    view.Group,
-                    view.BackgroundImage,
-                    view.NormalColor,
-                    view.LabelText,
-                    view.NormalTextColor,
-                    view.HideButton,
-                    selectedSet))
-                {
-                    forceRebuild = true;
-                    return;
-                }
-            }
-
-            for (int i = 0; i < folderRowViews.Count; i++)
-            {
-                FolderRowView view = folderRowViews[i];
-                if (view == null) continue;
-
-                bool isExplicitSelected = BlockSelectionHelper.IsFolderSelected(view.FolderId);
-                bool isDropTarget = isDragging && hasValidDrop && dropIntoFolder && dropTargetParentId == view.FolderId;
-
-                if (!ElementTemplates.UpdateContainerHeaderVisual(
-                    view.DescendantEntries,
-                    isExplicitSelected,
-                    isDropTarget,
-                    view.BackgroundImage,
-                    view.NormalColor,
-                    view.LabelText,
-                    view.NormalTextColor,
-                    view.HideButton,
-                    selectedSet))
-                {
-                    forceRebuild = true;
-                    return;
-                }
-            }
+            rowPool.UpdateVisibleVisuals(selectedSet);
         }
 
-        private static void DestroyActiveRows()
+        private static void ClearDataLists()
         {
-            for (int i = 0; i < activeRows.Count; i++)
-            {
-                ElementTemplates.DestroyGameObjectSafe(activeRows[i]);
-            }
-            activeRows.Clear();
-            folderRowViews.Clear();
-            blockRowViews.Clear();
+            rows.Clear();
+            rowLayouts.Clear();
             selectableRows.Clear();
-            dragRows.Clear();
         }
     }
 }

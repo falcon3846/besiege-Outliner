@@ -116,25 +116,16 @@ namespace OutlinerSpace
             public HashSet<Guid> DescendantGuids = new HashSet<Guid>();
         }
 
-        private class HeaderRowView
+        private class RowData
         {
+            public bool IsBucketHeader;
             public string BucketKey;
-            public Image BackgroundImage;
-            public Color NormalColor;
-            public Text LabelText;
-            public Color NormalTextColor;
-            public HideButtonRefs HideButton;
+            public string DisplayName;
             public List<List<BlockBehaviour>> MemberEntries;
-        }
-
-        private class MemberRowView
-        {
-            public Image BackgroundImage;
-            public Color NormalColor;
-            public Text LabelText;
-            public Color NormalTextColor;
-            public HideButtonRefs HideButton;
-            public List<BlockBehaviour> Group;
+            public List<BlockBehaviour> BlockEntry;
+            public BlockBehaviour Rep;
+            public int PlacementIndex;
+            public string CachedLabel;
         }
 
         private static GameObject boundProjectObject;
@@ -146,9 +137,10 @@ namespace OutlinerSpace
         private static RectTransform contentRect;
         private static GameObject scrollBackdrop;
 
-        private static readonly List<GameObject> activeRows = new List<GameObject>();
-        private static readonly List<HeaderRowView> headerRowViews = new List<HeaderRowView>();
-        private static readonly List<MemberRowView> memberRowViews = new List<MemberRowView>();
+        private static readonly VirtualRowPool rowPool = new VirtualRowPool();
+        private static readonly List<RowData> rows = new List<RowData>();
+        private static readonly List<VirtualRowLayout> rowLayouts = new List<VirtualRowLayout>();
+        private static readonly List<string> activeHeaderBucketKeys = new List<string>();
         private static readonly List<SortSelectableRow> selectableRows = new List<SortSelectableRow>();
 
         private static readonly Dictionary<string, bool> expandedStates = new Dictionary<string, bool>();
@@ -181,6 +173,11 @@ namespace OutlinerSpace
         private static int lastVisualSelectionVersion = -1;
         private static int lastVisualVisibilityVersion = -1;
         private static bool visualsDirty = true;
+
+        public static bool NeedsImmediateRefresh
+        {
+            get { return forceRebuild; }
+        }
 
         public static void BindUI(Transform projectRoot)
         {
@@ -263,13 +260,32 @@ namespace OutlinerSpace
             ElementTemplates.DestroyAllChildren(contentRect);
             scrollBackdrop = ElementTemplates.InstantiateScrollBackdrop(contentRect, "ScrollBackdrop");
 
+            rowPool.Configure(
+                contentRect,
+                viewportRect,
+                scrollViewRect,
+                "SortRow",
+                false,
+                OnRowClicked,
+                OnRowHideClicked,
+                OnRowExpandClicked,
+                OnRowFocusClicked,
+                null,
+                null,
+                null,
+                null,
+                BindPooledRow,
+                UpdatePooledRowVisual
+            );
+
             forceRebuild = true;
             RefreshIfNeeded(null, null);
         }
 
         public static void ClearUI()
         {
-            DestroyActiveRows();
+            rowPool.Clear();
+            ClearDataLists();
             ElementTemplates.DestroyGameObjectSafe(scrollBackdrop);
             scrollBackdrop = null;
             boundProjectObject = null;
@@ -304,11 +320,6 @@ namespace OutlinerSpace
             forceRebuild = true;
         }
 
-        public static bool NeedsImmediateRefresh
-        {
-            get { return forceRebuild; }
-        }
-
         public static bool IsPointerOverOpenDropdown(Vector2 screenPos, Camera uiCam)
         {
             return IsScreenPointInOpenDropdownList(sortDropdown, screenPos, uiCam) ||
@@ -329,13 +340,13 @@ namespace OutlinerSpace
             hasContainers = false;
             anyExpanded = false;
 
-            for (int i = 0; i < headerRowViews.Count; i++)
+            for (int i = 0; i < activeHeaderBucketKeys.Count; i++)
             {
-                HeaderRowView view = headerRowViews[i];
-                if (view == null || string.IsNullOrEmpty(view.BucketKey)) continue;
+                string key = activeHeaderBucketKeys[i];
+                if (string.IsNullOrEmpty(key)) continue;
 
                 hasContainers = true;
-                if (GetBucketExpanded(view.BucketKey))
+                if (GetBucketExpanded(key))
                 {
                     anyExpanded = true;
                     break;
@@ -352,14 +363,14 @@ namespace OutlinerSpace
 
             bool nextExpanded = !anyExpanded;
             bool changed = false;
-            for (int i = 0; i < headerRowViews.Count; i++)
+            for (int i = 0; i < activeHeaderBucketKeys.Count; i++)
             {
-                HeaderRowView view = headerRowViews[i];
-                if (view == null || string.IsNullOrEmpty(view.BucketKey)) continue;
+                string key = activeHeaderBucketKeys[i];
+                if (string.IsNullOrEmpty(key)) continue;
 
-                if (GetBucketExpanded(view.BucketKey) != nextExpanded)
+                if (GetBucketExpanded(key) != nextExpanded)
                 {
-                    expandedStates[view.BucketKey] = nextExpanded;
+                    expandedStates[key] = nextExpanded;
                     changed = true;
                 }
             }
@@ -386,6 +397,7 @@ namespace OutlinerSpace
             {
                 RefreshIfNeeded(machine, blocks);
             }
+            rowPool.UpdateViewport();
             UpdateRowVisuals(false);
         }
 
@@ -590,7 +602,6 @@ namespace OutlinerSpace
             if (!needRebuild && isDynamicMode && Time.unscaledTime >= nextDynamicCheckTime)
             {
                 nextDynamicCheckTime = Time.unscaledTime + DYNAMIC_CHECK_INTERVAL;
-                // 動的変化の検知だけ行う回は、Group / Folder ツリー集計を省略
                 allItems = BuildClassifiedItems(
                     activeMachine,
                     sourceBlocks,
@@ -885,7 +896,7 @@ namespace OutlinerSpace
             FilterMode filterMode,
             string filterKey)
         {
-            DestroyActiveRows();
+            ClearDataLists();
 
             RowMetrics fileMetrics = ElementTemplates.FileMetrics;
             RowMetrics blockMetrics = ElementTemplates.BlockMetrics;
@@ -896,7 +907,7 @@ namespace OutlinerSpace
             {
                 for (int i = 0; i < items.Count; i++)
                 {
-                    cursorY = AppendBlockRow(items[i], 0f, "SortRow_" + (i + 1), "__placement__", blockMetrics, spacing, cursorY);
+                    cursorY = AppendBlockRowData(items[i], 0f, "__placement__", blockMetrics, spacing, cursorY);
                 }
             }
             else
@@ -911,20 +922,13 @@ namespace OutlinerSpace
                     // 1 個だけの項目はグループ見出しを作らずフラット表示
                     if (bucket.Items.Count == 1)
                     {
-                        cursorY = AppendBlockRow(
-                            bucket.Items[0],
-                            0f,
-                            "SortSingleRow_" + (i + 1),
-                            "",
-                            blockMetrics,
-                            spacing,
-                            cursorY
-                        );
+                        cursorY = AppendBlockRowData(bucket.Items[0], 0f, "", blockMetrics, spacing, cursorY);
                         continue;
                     }
 
                     string stateKey = ((int)mode).ToString() + ":" + bucket.BucketKey;
                     bool isExpanded = GetBucketExpanded(stateKey);
+                    activeHeaderBucketKeys.Add(stateKey);
 
                     List<List<BlockBehaviour>> memberEntries = new List<List<BlockBehaviour>>(bucket.Items.Count);
                     for (int j = 0; j < bucket.Items.Count; j++)
@@ -932,89 +936,37 @@ namespace OutlinerSpace
                         memberEntries.Add(bucket.Items[j].Blocks);
                     }
 
-                    GameObject headerRow = ElementTemplates.InstantiateFileRow(
-                        contentRect,
-                        "SortHeaderRow_" + (i + 1)
-                    );
-                    if (headerRow == null) continue;
+                    float headerTopY = cursorY;
+                    float headerBottomY = headerTopY + fileMetrics.Height;
+                    cursorY = headerBottomY + spacing;
 
-                    DisableDragButton(headerRow.transform);
+                    RowData headerData = new RowData();
+                    headerData.IsBucketHeader = true;
+                    headerData.BucketKey = stateKey;
+                    headerData.DisplayName = bucket.DisplayName;
+                    headerData.MemberEntries = memberEntries;
+                    rows.Add(headerData);
 
-                    ElementTemplates.ApplyRowRect(
-                        headerRow.GetComponent<RectTransform>(),
-                        fileMetrics,
-                        cursorY,
-                        0f
-                    );
-                    cursorY += fileMetrics.Height + spacing;
+                    VirtualRowLayout headerLayout = new VirtualRowLayout();
+                    headerLayout.IsFileRow = true;
+                    headerLayout.TopY = headerTopY;
+                    headerLayout.BottomY = headerBottomY;
+                    headerLayout.IndentX = 0f;
+                    rowLayouts.Add(headerLayout);
 
-                    Text headerText = ElementTemplates.FindRowText(headerRow.transform);
-                    Color headerNormalTextColor = Color.black;
-                    if (headerText != null)
-                    {
-                        headerText.text = bucket.DisplayName + " (" + memberEntries.Count + ")";
-                        headerNormalTextColor = headerText.color;
-                    }
-
-                    Image headerBg = headerRow.GetComponent<Image>();
-                    Color headerNormalColor = (headerBg != null) ? headerBg.color : Color.clear;
-
-                    int headerRowIndex = selectableRows.Count;
                     SortSelectableRow headerSelRow = new SortSelectableRow();
                     headerSelRow.IsBucketHeader = true;
                     headerSelRow.BucketKey = stateKey;
                     headerSelRow.MemberEntries = memberEntries;
                     selectableRows.Add(headerSelRow);
 
-                    int capturedHeaderIndex = headerRowIndex;
-                    ElementTemplates.AttachRowClick(headerRow, headerBg, delegate
-                    {
-                        BlockSelectionHelper.HandleSortListClick(capturedHeaderIndex, selectableRows);
-                        visualsDirty = true;
-                    });
-
-                    HideButtonRefs headerHideBtn = ElementTemplates.FindHideButton(headerRow.transform);
-                    if (headerHideBtn.Button != null)
-                    {
-                        ElementTemplates.DisableNavigation(headerHideBtn.Button);
-
-                        List<List<BlockBehaviour>> capturedMembers = memberEntries;
-                        headerHideBtn.Button.onClick.AddListener(delegate
-                        {
-                            bool nextHide = !ElementTemplates.AreAllEntriesHidden(capturedMembers);
-                            BlockVisibilityHelper.SetGroupHidden(capturedMembers, nextHide);
-                        });
-                    }
-                    ElementTemplates.ApplyHideIcons(headerHideBtn, ElementTemplates.AreAllEntriesHidden(memberEntries));
-
-                    string capturedStateKey = stateKey;
-                    ElementTemplates.BindExpandButton(headerRow.transform, isExpanded, delegate
-                    {
-                        bool nextExpanded = !GetBucketExpanded(capturedStateKey);
-                        expandedStates[capturedStateKey] = nextExpanded;
-                        RequestRebuild();
-                    });
-
-                    HeaderRowView headerView = new HeaderRowView();
-                    headerView.BucketKey = stateKey;
-                    headerView.BackgroundImage = headerBg;
-                    headerView.NormalColor = headerNormalColor;
-                    headerView.LabelText = headerText;
-                    headerView.NormalTextColor = headerNormalTextColor;
-                    headerView.HideButton = headerHideBtn;
-                    headerView.MemberEntries = memberEntries;
-                    headerRowViews.Add(headerView);
-
-                    activeRows.Add(headerRow);
-
                     if (!isExpanded) continue;
 
                     for (int j = 0; j < bucket.Items.Count; j++)
                     {
-                        cursorY = AppendBlockRow(
+                        cursorY = AppendBlockRowData(
                             bucket.Items[j],
                             MEMBER_INDENT_X,
-                            "SortMemberRow_" + (i + 1) + "_" + (j + 1),
                             stateKey,
                             blockMetrics,
                             spacing,
@@ -1028,19 +980,24 @@ namespace OutlinerSpace
             float neededHeight = cursorY + BOTTOM_PADDING;
             float finalHeight = (neededHeight > minHeight) ? neededHeight : minHeight;
             contentRect.sizeDelta = new Vector2(contentRect.sizeDelta.x, finalHeight);
+            ClampContentScrollPosition(finalHeight, minHeight);
 
             if (scrollBackdrop != null)
             {
                 scrollBackdrop.transform.SetAsFirstSibling();
             }
 
-            UpdateRowVisuals(true);
+            lastVisualSelectionVersion = BlockSelectionHelper.SelectionVersion;
+            lastVisualVisibilityVersion = BlockVisibilityHelper.VisibilityVersion;
+            visualsDirty = false;
+
+            HashSet<BlockBehaviour> selectedSet = BlockSelectionHelper.BuildSelectedSet();
+            rowPool.SetLayoutsAndRefresh(rowLayouts, selectedSet);
         }
 
-        private static float AppendBlockRow(
+        private static float AppendBlockRowData(
             LogicalItem item,
             float indentX,
-            string rowName,
             string parentBucketKey,
             RowMetrics metrics,
             float spacing,
@@ -1051,31 +1008,25 @@ namespace OutlinerSpace
                 return cursorY;
             }
 
-            GameObject blockRow = ElementTemplates.InstantiateBlockRow(contentRect, rowName);
-            if (blockRow == null) return cursorY;
+            float topY = cursorY;
+            float bottomY = topY + metrics.Height;
+            cursorY = bottomY + spacing;
 
-            DisableDragButton(blockRow.transform);
+            RowData data = new RowData();
+            data.IsBucketHeader = false;
+            data.BucketKey = parentBucketKey;
+            data.BlockEntry = item.Blocks;
+            data.Rep = item.Rep;
+            data.PlacementIndex = item.PlacementIndex;
+            rows.Add(data);
 
-            ElementTemplates.ApplyRowRect(
-                blockRow.GetComponent<RectTransform>(),
-                metrics,
-                cursorY,
-                indentX
-            );
-            cursorY += metrics.Height + spacing;
+            VirtualRowLayout layout = new VirtualRowLayout();
+            layout.IsFileRow = false;
+            layout.TopY = topY;
+            layout.BottomY = bottomY;
+            layout.IndentX = indentX;
+            rowLayouts.Add(layout);
 
-            Text blockText = ElementTemplates.FindRowText(blockRow.transform);
-            Color normalTextColor = Color.white;
-            if (blockText != null)
-            {
-                blockText.text = ElementTemplates.FormatBlockLabel(item.PlacementIndex, item.Rep, item.Blocks.Count);
-                normalTextColor = blockText.color;
-            }
-
-            Image blockBg = blockRow.GetComponent<Image>();
-            Color normalColor = (blockBg != null) ? blockBg.color : Color.clear;
-
-            int rowIndex = selectableRows.Count;
             SortSelectableRow selRow = new SortSelectableRow();
             selRow.IsBucketHeader = false;
             selRow.BucketKey = parentBucketKey;
@@ -1083,48 +1034,164 @@ namespace OutlinerSpace
             selRow.Blocks = item.Blocks;
             selectableRows.Add(selRow);
 
-            int capturedRowIndex = rowIndex;
-            BlockBehaviour capturedRep = item.Rep;
-            ElementTemplates.AttachRowClick(blockRow, blockBg, delegate
-            {
-                BlockSelectionHelper.HandleSortListClick(capturedRowIndex, selectableRows);
-                visualsDirty = true;
-            });
-            ElementTemplates.BindChildButtonClick(blockRow.transform, "BlockButton", delegate
-            {
-                CameraHelper.FocusBlock(capturedRep);
-            });
-
-            HideButtonRefs hideBtn = ElementTemplates.FindHideButton(blockRow.transform);
-            if (hideBtn.Button != null)
-            {
-                ElementTemplates.DisableNavigation(hideBtn.Button);
-
-                List<BlockBehaviour> capturedEntry = item.Blocks;
-                hideBtn.Button.onClick.AddListener(delegate
-                {
-                    bool nextHide = !BlockVisibilityHelper.IsEntryHidden(capturedEntry);
-                    BlockVisibilityHelper.SetEntryHidden(capturedEntry, nextHide);
-                });
-            }
-            ElementTemplates.ApplyHideIcons(hideBtn, BlockVisibilityHelper.IsEntryHidden(item.Blocks));
-
-            MemberRowView memberView = new MemberRowView();
-            memberView.BackgroundImage = blockBg;
-            memberView.NormalColor = normalColor;
-            memberView.LabelText = blockText;
-            memberView.NormalTextColor = normalTextColor;
-            memberView.HideButton = hideBtn;
-            memberView.Group = item.Blocks;
-            memberRowViews.Add(memberView);
-
-            activeRows.Add(blockRow);
             return cursorY;
+        }
+
+        private static void ClampContentScrollPosition(float contentHeight, float viewportHeight)
+        {
+            if (contentRect == null) return;
+            if (!Mathf.Approximately(contentRect.anchorMin.y, 1f) || !Mathf.Approximately(contentRect.anchorMax.y, 1f))
+            {
+                return;
+            }
+
+            float maxScroll = Mathf.Max(0f, contentHeight - viewportHeight);
+            Vector2 pos = contentRect.anchoredPosition;
+            float clampedY = Mathf.Clamp(pos.y, 0f, maxScroll);
+            if (!Mathf.Approximately(pos.y, clampedY))
+            {
+                contentRect.anchoredPosition = new Vector2(pos.x, clampedY);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 仮想プール行コールバック
+        // ------------------------------------------------------------------
+
+        private static void BindPooledRow(int dataIndex, PooledRowItem item)
+        {
+            if (dataIndex < 0 || dataIndex >= rows.Count || item == null) return;
+
+            RowData data = rows[dataIndex];
+            if (data == null) return;
+
+            if (data.CachedLabel == null)
+            {
+                if (data.IsBucketHeader)
+                {
+                    int cnt = (data.MemberEntries != null) ? data.MemberEntries.Count : 0;
+                    data.CachedLabel = data.DisplayName + " (" + cnt + ")";
+                }
+                else
+                {
+                    int partCount = (data.BlockEntry != null) ? data.BlockEntry.Count : 1;
+                    data.CachedLabel = ElementTemplates.FormatBlockLabel(data.PlacementIndex, data.Rep, partCount);
+                }
+            }
+
+            if (item.LabelText != null && item.LabelText.text != data.CachedLabel)
+            {
+                item.LabelText.text = data.CachedLabel;
+            }
+
+            if (data.IsBucketHeader && item.ExpandIconRect != null)
+            {
+                bool isExpanded = GetBucketExpanded(data.BucketKey);
+                float angleZ = isExpanded ? 0f : UIController.COLLAPSED_ICON_ANGLE_Z;
+                Vector3 euler = item.ExpandIconRect.localEulerAngles;
+                if (!Mathf.Approximately(euler.z, angleZ))
+                {
+                    item.ExpandIconRect.localEulerAngles = new Vector3(0f, 0f, angleZ);
+                }
+            }
+        }
+
+        private static void UpdatePooledRowVisual(
+            int dataIndex,
+            PooledRowItem item,
+            HashSet<BlockBehaviour> selectedSet)
+        {
+            if (dataIndex < 0 || dataIndex >= rows.Count || item == null) return;
+
+            RowData data = rows[dataIndex];
+            if (data == null) return;
+
+            if (data.IsBucketHeader)
+            {
+                bool isExplicitSelected = BlockSelectionHelper.IsSortBucketSelected(data.BucketKey);
+
+                if (!ElementTemplates.UpdateContainerHeaderVisual(
+                    data.MemberEntries,
+                    isExplicitSelected,
+                    false,
+                    item.BackgroundImage,
+                    item.NormalColor,
+                    item.LabelText,
+                    item.NormalTextColor,
+                    item.HideButton,
+                    selectedSet))
+                {
+                    forceRebuild = true;
+                }
+            }
+            else
+            {
+                if (!ElementTemplates.UpdateBlockRowVisual(
+                    data.BlockEntry,
+                    item.BackgroundImage,
+                    item.NormalColor,
+                    item.LabelText,
+                    item.NormalTextColor,
+                    item.HideButton,
+                    selectedSet))
+                {
+                    forceRebuild = true;
+                }
+            }
+        }
+
+        private static void OnRowClicked(int dataIndex)
+        {
+            if (dataIndex < 0 || dataIndex >= selectableRows.Count) return;
+
+            BlockSelectionHelper.HandleSortListClick(dataIndex, selectableRows);
+            visualsDirty = true;
+        }
+
+        private static void OnRowHideClicked(int dataIndex)
+        {
+            if (dataIndex < 0 || dataIndex >= rows.Count) return;
+
+            RowData data = rows[dataIndex];
+            if (data == null) return;
+
+            if (data.IsBucketHeader)
+            {
+                bool nextHide = !ElementTemplates.AreAllEntriesHidden(data.MemberEntries);
+                BlockVisibilityHelper.SetGroupHidden(data.MemberEntries, nextHide);
+            }
+            else
+            {
+                bool nextHide = !BlockVisibilityHelper.IsEntryHidden(data.BlockEntry);
+                BlockVisibilityHelper.SetEntryHidden(data.BlockEntry, nextHide);
+            }
+        }
+
+        private static void OnRowExpandClicked(int dataIndex)
+        {
+            if (dataIndex < 0 || dataIndex >= rows.Count) return;
+
+            RowData data = rows[dataIndex];
+            if (data == null || !data.IsBucketHeader || string.IsNullOrEmpty(data.BucketKey)) return;
+
+            bool nextExpanded = !GetBucketExpanded(data.BucketKey);
+            expandedStates[data.BucketKey] = nextExpanded;
+            RequestRebuild();
+        }
+
+        private static void OnRowFocusClicked(int dataIndex)
+        {
+            if (dataIndex < 0 || dataIndex >= rows.Count) return;
+
+            RowData data = rows[dataIndex];
+            if (data == null || data.IsBucketHeader || data.Rep == null) return;
+
+            CameraHelper.FocusBlock(data.Rep);
         }
 
         private static void UpdateRowVisuals(bool force)
         {
-            if (headerRowViews.Count == 0 && memberRowViews.Count == 0) return;
+            if (rows.Count == 0) return;
 
             int selVer = BlockSelectionHelper.SelectionVersion;
             int visVer = BlockVisibilityHelper.VisibilityVersion;
@@ -1141,48 +1208,7 @@ namespace OutlinerSpace
             visualsDirty = false;
 
             HashSet<BlockBehaviour> selectedSet = BlockSelectionHelper.BuildSelectedSet();
-
-            for (int i = 0; i < memberRowViews.Count; i++)
-            {
-                MemberRowView view = memberRowViews[i];
-                if (view == null) continue;
-
-                if (!ElementTemplates.UpdateBlockRowVisual(
-                    view.Group,
-                    view.BackgroundImage,
-                    view.NormalColor,
-                    view.LabelText,
-                    view.NormalTextColor,
-                    view.HideButton,
-                    selectedSet))
-                {
-                    forceRebuild = true;
-                    return;
-                }
-            }
-
-            for (int i = 0; i < headerRowViews.Count; i++)
-            {
-                HeaderRowView view = headerRowViews[i];
-                if (view == null) continue;
-
-                bool isExplicitSelected = BlockSelectionHelper.IsSortBucketSelected(view.BucketKey);
-
-                if (!ElementTemplates.UpdateContainerHeaderVisual(
-                    view.MemberEntries,
-                    isExplicitSelected,
-                    false,
-                    view.BackgroundImage,
-                    view.NormalColor,
-                    view.LabelText,
-                    view.NormalTextColor,
-                    view.HideButton,
-                    selectedSet))
-                {
-                    forceRebuild = true;
-                    return;
-                }
-            }
+            rowPool.UpdateVisibleVisuals(selectedSet);
         }
 
         // ------------------------------------------------------------------
@@ -1204,6 +1230,9 @@ namespace OutlinerSpace
             List<List<BlockBehaviour>> logicalEntries = BlockSelectionHelper.BuildLogicalEntries(blocks);
             Transform machineRoot = machine.BuildingMachine;
 
+            bool needCleanName = (sortMode == SortMode.Name ||
+                                  sortMode == SortMode.BlockId ||
+                                  filterMode == FilterMode.Name);
             bool needCategory = (sortMode == SortMode.Category || filterMode == FilterMode.Category);
             bool needSkin = (sortMode == SortMode.Skin || filterMode == FilterMode.Skin);
             bool needKeybind = (sortMode == SortMode.Keybind || filterMode == FilterMode.Keybind);
@@ -1219,7 +1248,10 @@ namespace OutlinerSpace
                 item.Blocks = entry;
                 item.Rep = rep;
                 item.RepGuid = rep.Guid;
-                item.CleanName = GetCleanBlockName(rep);
+                if (needCleanName)
+                {
+                    item.CleanName = GetCleanBlockName(rep);
+                }
                 item.IsHidden = BlockVisibilityHelper.IsHidden(rep);
 
                 if (needCategory)
@@ -2210,41 +2242,11 @@ namespace OutlinerSpace
             return true;
         }
 
-        private static void DisableDragButton(Transform rowTransform)
+        private static void ClearDataLists()
         {
-            if (rowTransform == null) return;
-
-            Transform dragT = rowTransform.Find("DragButton");
-            if (dragT == null)
-            {
-                dragT = UIController.FindChildIgnoreCase(rowTransform, "DragButton");
-            }
-            if (dragT == null) return;
-
-            Button dragBtn = dragT.GetComponent<Button>();
-            if (dragBtn != null)
-            {
-                dragBtn.interactable = false;
-            }
-
-            CanvasGroup cg = dragT.GetComponent<CanvasGroup>();
-            if (cg == null)
-            {
-                cg = dragT.gameObject.AddComponent<CanvasGroup>();
-            }
-            cg.alpha = 0.25f;
-            cg.blocksRaycasts = false;
-        }
-
-        private static void DestroyActiveRows()
-        {
-            for (int i = 0; i < activeRows.Count; i++)
-            {
-                ElementTemplates.DestroyGameObjectSafe(activeRows[i]);
-            }
-            activeRows.Clear();
-            headerRowViews.Clear();
-            memberRowViews.Clear();
+            rows.Clear();
+            rowLayouts.Clear();
+            activeHeaderBucketKeys.Clear();
             selectableRows.Clear();
         }
     }

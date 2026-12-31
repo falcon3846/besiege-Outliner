@@ -90,6 +90,7 @@
     <Compile Include="UI\SortListController.cs" />
     <Compile Include="UI\TabController.cs" />
     <Compile Include="UI\UIController.cs" />
+    <Compile Include="UI\VirtualRowPool.cs" />
     <Compile Include="UI\WarningOffsetController.cs" />
   </ItemGroup>
   <ItemGroup />
