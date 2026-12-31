@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace OutlinerSpace
@@ -21,30 +22,42 @@ namespace OutlinerSpace
             UIController.UpdateInputBlocking();
             CameraHelper.Tick();
 
+            Machine activeMachine = null;
+            List<BlockBehaviour> activeBlocks = null;
             if (Mod.CanUseMod())
             {
-                OutlinerSaveHelper.Tick();
+                activeMachine = Machine.Active();
+                if (activeMachine != null)
+                {
+                    activeBlocks = activeMachine.BuildingBlocks;
+                }
+
+                if (activeMachine != null && activeBlocks != null)
+                {
+                    OutlinerSaveHelper.Tick(activeMachine, activeBlocks);
+                }
                 BlockSelectionHelper.SyncExternalSelection();
             }
 
             if (!UIController.IsMainPanelOpen) return;
 
             RenameWindowController.Tick();
-            GroupActionController.Tick();
+            GroupActionController.Tick(activeBlocks);
 
             if (TabController.CurrentTab == TabType.Hierarchy)
             {
-                HierarchyActionController.Tick();
-                ListController.Tick();
+                ListController.Tick(activeBlocks);
             }
             else if (TabController.CurrentTab == TabType.Group)
             {
-                GroupListController.Tick();
+                GroupListController.Tick(activeBlocks);
             }
             else if (TabController.CurrentTab == TabType.Sort)
             {
-                SortListController.Tick();
+                SortListController.Tick(activeMachine, activeBlocks);
             }
+
+            UIController.UpdateExpandAllButton();
         }
 
         private void LateUpdate()

@@ -19,11 +19,6 @@ namespace OutlinerSpace
         private static InputField nameInputField;
         private static RenameSubmitHandler currentSubmitHandler;
 
-        public static bool IsOpen
-        {
-            get { return renameWindowObject != null && renameWindowObject.activeSelf; }
-        }
-
         public static void BindUI(Transform projectRoot)
         {
             if (projectRoot == null)
@@ -54,7 +49,6 @@ namespace OutlinerSpace
 
             renameWindowObject = windowT.gameObject;
 
-            // InputField 取得
             Transform inputT = windowT.Find(INPUT_FIELD_NAME);
             if (inputT == null)
             {
@@ -73,7 +67,6 @@ namespace OutlinerSpace
                 ModConsole.Log("Outliner : RenameWindow 内に InputField が見つかりません。");
             }
 
-            // SubmitButton（rename）接続
             Transform submitT = windowT.Find(SUBMIT_BUTTON_NAME);
             if (submitT == null)
             {
@@ -84,9 +77,7 @@ namespace OutlinerSpace
                 Button submitBtn = submitT.GetComponent<Button>();
                 if (submitBtn != null)
                 {
-                    Navigation nav = new Navigation();
-                    nav.mode = Navigation.Mode.None;
-                    submitBtn.navigation = nav;
+                    ElementTemplates.DisableNavigation(submitBtn);
                     submitBtn.onClick.AddListener(Submit);
                 }
                 else
@@ -99,10 +90,7 @@ namespace OutlinerSpace
                 ModConsole.Log("Outliner : RenameWindow 内に 'SubmitButton' が見つかりません。");
             }
 
-            // TopBar 配下の閉じるボタン（X）接続
             BindCloseButton(windowT);
-
-            // 初期状態は非表示
             Close();
         }
 
@@ -151,7 +139,6 @@ namespace OutlinerSpace
         {
             if (renameWindowObject == null) return;
 
-            // UIFactory 側の閉じる処理などで非表示になった場合はコールバックを掃除する
             if (!renameWindowObject.activeSelf)
             {
                 currentSubmitHandler = null;
@@ -213,9 +200,7 @@ namespace OutlinerSpace
 
             if (closeBtn != null)
             {
-                Navigation nav = new Navigation();
-                nav.mode = Navigation.Mode.None;
-                closeBtn.navigation = nav;
+                ElementTemplates.DisableNavigation(closeBtn);
                 closeBtn.onClick.AddListener(Close);
             }
         }

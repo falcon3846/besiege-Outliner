@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Modding;
 using UnityEngine;
+using UnityEngine.Events;
 using UnityEngine.UI;
 
 namespace OutlinerSpace
@@ -37,9 +38,22 @@ namespace OutlinerSpace
             ClearUI();
             boundProjectObject = projectRoot.gameObject;
 
-            BindAddGroupButton(projectRoot);
-            BindRenameGroupButton(projectRoot);
-            BindDeleteGroupButton(projectRoot);
+            Transform addBtnT = BindActionButton(projectRoot, ADD_GROUP_BUTTON_PATH, "AddGroupButton", OnAddGroupClicked);
+            if (addBtnT != null)
+            {
+                Transform textT = addBtnT.Find("Text");
+                if (textT != null)
+                {
+                    addGroupButtonText = textT.GetComponent<Text>();
+                }
+                if (addGroupButtonText == null)
+                {
+                    addGroupButtonText = addBtnT.GetComponentInChildren<Text>(true);
+                }
+            }
+
+            BindActionButton(projectRoot, RENAME_GROUP_BUTTON_PATH, "RenameGroupButton", OnRenameGroupClicked);
+            BindActionButton(projectRoot, DELETE_GROUP_BUTTON_PATH, "DeleteGroupButton", OnDeleteGroupClicked);
 
             ForceRefreshButtonLabel();
         }
@@ -57,7 +71,7 @@ namespace OutlinerSpace
         {
             lastSelectionVersion = -1;
             lastBlockCount = -1;
-            UpdateButtonLabel();
+            UpdateButtonLabel(null);
         }
 
         public static void Tick()
@@ -65,98 +79,46 @@ namespace OutlinerSpace
             if (addGroupButtonText == null) return;
             if (!Mod.CanUseMod()) return;
 
-            UpdateButtonLabel();
+            UpdateButtonLabel(null);
         }
 
-        private static void BindAddGroupButton(Transform projectRoot)
+        public static void Tick(List<BlockBehaviour> blocks)
         {
-            Transform btnTransform = projectRoot.Find(ADD_GROUP_BUTTON_PATH);
-            if (btnTransform == null)
-            {
-                btnTransform = UIController.FindChildIgnoreCase(projectRoot, "AddGroupButton");
-            }
-            if (btnTransform == null)
-            {
-                ModConsole.Log("Outliner : '" + ADD_GROUP_BUTTON_PATH + "' が見つかりません。");
-                return;
-            }
+            if (addGroupButtonText == null) return;
+            if (!Mod.CanUseMod()) return;
 
-            Transform textT = btnTransform.Find("Text");
-            if (textT != null)
+            UpdateButtonLabel(blocks);
+        }
+
+        private static Transform BindActionButton(
+            Transform projectRoot,
+            string path,
+            string fallbackName,
+            UnityAction onClick)
+        {
+            Transform btnTransform = projectRoot.Find(path);
+            if (btnTransform == null)
             {
-                addGroupButtonText = textT.GetComponent<Text>();
+                btnTransform = UIController.FindChildIgnoreCase(projectRoot, fallbackName);
             }
-            if (addGroupButtonText == null)
+            if (btnTransform == null)
             {
-                addGroupButtonText = btnTransform.GetComponentInChildren<Text>(true);
+                ModConsole.Log("Outliner : '" + path + "' が見つかりません。");
+                return null;
             }
 
             Button btn = btnTransform.GetComponent<Button>();
             if (btn != null)
             {
-                Navigation nav = new Navigation();
-                nav.mode = Navigation.Mode.None;
-                btn.navigation = nav;
-                btn.onClick.AddListener(OnAddGroupClicked);
+                ElementTemplates.DisableNavigation(btn);
+                btn.onClick.AddListener(onClick);
             }
             else
             {
-                ModConsole.Log("Outliner : '" + ADD_GROUP_BUTTON_PATH + "' に Button コンポーネントがありません。");
-            }
-        }
-
-        private static void BindRenameGroupButton(Transform projectRoot)
-        {
-            Transform btnTransform = projectRoot.Find(RENAME_GROUP_BUTTON_PATH);
-            if (btnTransform == null)
-            {
-                btnTransform = UIController.FindChildIgnoreCase(projectRoot, "RenameGroupButton");
-            }
-            if (btnTransform == null)
-            {
-                ModConsole.Log("Outliner : '" + RENAME_GROUP_BUTTON_PATH + "' が見つかりません。");
-                return;
+                ModConsole.Log("Outliner : '" + path + "' に Button コンポーネントがありません。");
             }
 
-            Button btn = btnTransform.GetComponent<Button>();
-            if (btn != null)
-            {
-                Navigation nav = new Navigation();
-                nav.mode = Navigation.Mode.None;
-                btn.navigation = nav;
-                btn.onClick.AddListener(OnRenameGroupClicked);
-            }
-            else
-            {
-                ModConsole.Log("Outliner : '" + RENAME_GROUP_BUTTON_PATH + "' に Button コンポーネントがありません。");
-            }
-        }
-
-        private static void BindDeleteGroupButton(Transform projectRoot)
-        {
-            Transform btnTransform = projectRoot.Find(DELETE_GROUP_BUTTON_PATH);
-            if (btnTransform == null)
-            {
-                btnTransform = UIController.FindChildIgnoreCase(projectRoot, "DeleteGroupButton");
-            }
-            if (btnTransform == null)
-            {
-                ModConsole.Log("Outliner : '" + DELETE_GROUP_BUTTON_PATH + "' が見つかりません。");
-                return;
-            }
-
-            Button btn = btnTransform.GetComponent<Button>();
-            if (btn != null)
-            {
-                Navigation nav = new Navigation();
-                nav.mode = Navigation.Mode.None;
-                btn.navigation = nav;
-                btn.onClick.AddListener(OnDeleteGroupClicked);
-            }
-            else
-            {
-                ModConsole.Log("Outliner : '" + DELETE_GROUP_BUTTON_PATH + "' に Button コンポーネントがありません。");
-            }
+            return btnTransform;
         }
 
         private static void OnAddGroupClicked()
@@ -218,14 +180,18 @@ namespace OutlinerSpace
             }
         }
 
-        private static void UpdateButtonLabel()
+        private static void UpdateButtonLabel(List<BlockBehaviour> blocks)
         {
             if (addGroupButtonText == null) return;
 
-            Machine machine = Machine.Active();
-            int blockCount = (machine != null && machine.BuildingBlocks != null)
-                ? machine.BuildingBlocks.Count
-                : 0;
+            List<BlockBehaviour> sourceBlocks = blocks;
+            if (sourceBlocks == null)
+            {
+                Machine machine = Machine.Active();
+                sourceBlocks = (machine != null) ? machine.BuildingBlocks : null;
+            }
+
+            int blockCount = (sourceBlocks != null) ? sourceBlocks.Count : 0;
             int selVersion = BlockSelectionHelper.SelectionVersion;
 
             if (selVersion == lastSelectionVersion && blockCount == lastBlockCount)
@@ -236,7 +202,9 @@ namespace OutlinerSpace
             lastSelectionVersion = selVersion;
             lastBlockCount = blockCount;
 
-            int selectedCount = BlockSelectionHelper.GetSelectedLogicalRepGuids().Count;
+            int selectedCount = (sourceBlocks != null)
+                ? BlockSelectionHelper.GetSelectedLogicalRepGuids(sourceBlocks).Count
+                : 0;
             if (selectedCount == lastDisplayedCount) return;
 
             lastDisplayedCount = selectedCount;

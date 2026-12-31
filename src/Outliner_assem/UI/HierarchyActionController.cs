@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Modding;
 using UnityEngine;
+using UnityEngine.Events;
 using UnityEngine.UI;
 
 namespace OutlinerSpace
@@ -12,18 +13,8 @@ namespace OutlinerSpace
         private const string ADD_DIR_BUTTON_PATH = "MainPanel/HierarchyTab/AddDirectoryButton";
         private const string DELETE_DIR_BUTTON_PATH = "MainPanel/HierarchyTab/DeleteDirectoryButton";
         private const string RENAME_DIR_BUTTON_PATH = "MainPanel/HierarchyTab/RenameDirectoryButton";
-        private const string EXPAND_BUTTON_PATH = "MainPanel/HierarchyTab/ExpandButton";
-
-        private const string COLLAPSE_ALL_LABEL = "collapse all";
-        private const string EXPAND_ALL_LABEL = "expand all";
 
         private static GameObject boundProjectObject;
-        private static Button expandButton;
-        private static Text expandButtonText;
-
-        private static bool hasCachedExpandState = false;
-        private static bool lastHasFolders = false;
-        private static bool lastAnyExpanded = false;
 
         public static void BindUI(Transform projectRoot)
         {
@@ -35,7 +26,6 @@ namespace OutlinerSpace
 
             if (boundProjectObject == projectRoot.gameObject)
             {
-                ForceRefreshExpandButton();
                 return;
             }
 
@@ -51,33 +41,11 @@ namespace OutlinerSpace
             BindButton(projectRoot, hierarchyTabT, ADD_DIR_BUTTON_PATH, "AddDirectoryButton", OnAddDirectoryClicked, true);
             BindButton(projectRoot, hierarchyTabT, DELETE_DIR_BUTTON_PATH, "DeleteDirectoryButton", OnDeleteDirectoryClicked, true);
             BindButton(projectRoot, hierarchyTabT, RENAME_DIR_BUTTON_PATH, "RenameDirectoryButton", OnRenameDirectoryClicked, false);
-            BindExpandButton(projectRoot, hierarchyTabT);
-
-            ForceRefreshExpandButton();
         }
 
         public static void ClearUI()
         {
             boundProjectObject = null;
-            expandButton = null;
-            expandButtonText = null;
-            hasCachedExpandState = false;
-            lastHasFolders = false;
-            lastAnyExpanded = false;
-        }
-
-        public static void ForceRefreshExpandButton()
-        {
-            hasCachedExpandState = false;
-            UpdateExpandButtonState();
-        }
-
-        public static void Tick()
-        {
-            if (expandButton == null && expandButtonText == null) return;
-            if (!Mod.CanUseMod()) return;
-
-            UpdateExpandButtonState();
         }
 
         private static void BindButton(
@@ -85,7 +53,7 @@ namespace OutlinerSpace
             Transform hierarchyTabT,
             string path,
             string fallbackName,
-            UnityEngine.Events.UnityAction onClick,
+            UnityAction onClick,
             bool warnIfMissing)
         {
             Transform btnTransform = FindHierarchyDirectChild(projectRoot, hierarchyTabT, path, fallbackName);
@@ -101,53 +69,12 @@ namespace OutlinerSpace
             Button btn = btnTransform.GetComponent<Button>();
             if (btn != null)
             {
-                Navigation nav = new Navigation();
-                nav.mode = Navigation.Mode.None;
-                btn.navigation = nav;
+                ElementTemplates.DisableNavigation(btn);
                 btn.onClick.AddListener(onClick);
             }
             else if (warnIfMissing)
             {
                 ModConsole.Log("Outliner : '" + path + "' に Button コンポーネントがありません。");
-            }
-        }
-
-        private static void BindExpandButton(Transform projectRoot, Transform hierarchyTabT)
-        {
-            // ElementFile 側の ExpandButton と混ざらないよう HierarchyTab 直下のみを検索
-            Transform btnTransform = FindHierarchyDirectChild(
-                projectRoot,
-                hierarchyTabT,
-                EXPAND_BUTTON_PATH,
-                "ExpandButton"
-            );
-            if (btnTransform == null)
-            {
-                ModConsole.Log("Outliner : '" + EXPAND_BUTTON_PATH + "' が見つかりません。");
-                return;
-            }
-
-            Button btn = btnTransform.GetComponent<Button>();
-            if (btn == null)
-            {
-                ModConsole.Log("Outliner : '" + EXPAND_BUTTON_PATH + "' に Button コンポーネントがありません。");
-                return;
-            }
-
-            Navigation nav = new Navigation();
-            nav.mode = Navigation.Mode.None;
-            btn.navigation = nav;
-            btn.onClick.AddListener(OnExpandAllClicked);
-            expandButton = btn;
-
-            Transform textT = btnTransform.Find("Text");
-            if (textT != null)
-            {
-                expandButtonText = textT.GetComponent<Text>();
-            }
-            if (expandButtonText == null)
-            {
-                expandButtonText = btnTransform.GetComponentInChildren<Text>(true);
             }
         }
 
@@ -193,7 +120,7 @@ namespace OutlinerSpace
             }
 
             List<Guid> memberGuids = string.IsNullOrEmpty(parentFolderId)
-                ? BlockSelectionHelper.GetSelectedLogicalRepGuids()
+                ? BlockSelectionHelper.GetSelectedLogicalRepGuids(machine.BuildingBlocks)
                 : null;
 
             OutlinerFolderData created = OutlinerState.CreateFolder(
@@ -206,7 +133,7 @@ namespace OutlinerSpace
             {
                 BlockSelectionHelper.SelectCreatedFolder(created.Id);
                 ListController.RequestRebuild();
-                UpdateExpandButtonState();
+                UIController.ForceRefreshExpandAllButton();
             }
         }
 
@@ -224,7 +151,7 @@ namespace OutlinerSpace
                 BlockSelectionHelper.OnFoldersDeleted(targetFolderIds);
                 RenameWindowController.Close();
                 ListController.RequestRebuild();
-                UpdateExpandButtonState();
+                UIController.ForceRefreshExpandAllButton();
             }
         }
 
@@ -254,92 +181,6 @@ namespace OutlinerSpace
                     ListController.RequestRebuild();
                 }
             });
-        }
-
-        private static void OnExpandAllClicked()
-        {
-            if (StatMaster.levelSimulating) return;
-            if (!Mod.CanUseMod()) return;
-
-            List<OutlinerFolderData> folders = OutlinerState.CurrentData.Folders;
-            if (folders == null || folders.Count == 0) return;
-
-            bool anyExpanded = false;
-            for (int i = 0; i < folders.Count; i++)
-            {
-                OutlinerFolderData f = folders[i];
-                if (f != null && f.IsExpanded)
-                {
-                    anyExpanded = true;
-                    break;
-                }
-            }
-
-            bool nextExpanded = !anyExpanded;
-            bool changed = false;
-            for (int i = 0; i < folders.Count; i++)
-            {
-                OutlinerFolderData f = folders[i];
-                if (f != null && f.IsExpanded != nextExpanded)
-                {
-                    f.IsExpanded = nextExpanded;
-                    changed = true;
-                }
-            }
-
-            if (changed)
-            {
-                OutlinerState.MarkDirty();
-                ListController.RequestRebuild();
-            }
-
-            UpdateExpandButtonState();
-        }
-
-        private static void UpdateExpandButtonState()
-        {
-            if (expandButton == null && expandButtonText == null) return;
-
-            List<OutlinerFolderData> folders = OutlinerState.CurrentData.Folders;
-            bool hasFolders = false;
-            bool anyExpanded = false;
-
-            if (folders != null)
-            {
-                for (int i = 0; i < folders.Count; i++)
-                {
-                    OutlinerFolderData f = folders[i];
-                    if (f == null) continue;
-
-                    hasFolders = true;
-                    if (f.IsExpanded)
-                    {
-                        anyExpanded = true;
-                        break;
-                    }
-                }
-            }
-
-            if (hasCachedExpandState && hasFolders == lastHasFolders && anyExpanded == lastAnyExpanded)
-            {
-                return;
-            }
-
-            hasCachedExpandState = true;
-            lastHasFolders = hasFolders;
-            lastAnyExpanded = anyExpanded;
-
-            if (expandButton != null)
-            {
-                expandButton.interactable = hasFolders;
-            }
-
-            if (expandButtonText != null)
-            {
-                expandButtonText.text = (!hasFolders || anyExpanded)
-                    ? COLLAPSE_ALL_LABEL
-                    : EXPAND_ALL_LABEL;
-            }
         }
     }
 }

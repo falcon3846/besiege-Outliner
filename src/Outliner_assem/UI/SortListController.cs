@@ -52,7 +52,6 @@ namespace OutlinerSpace
         private const string PLACEHOLDER_OPTION_TEXT = "-";
         private const float BOTTOM_PADDING = 6f;
         private const float MEMBER_INDENT_X = 16f;
-        private const float PARTIAL_SELECT_BLEND = 0.45f;
         private const float POSITION_ROUND_STEP = 0.1f;
         private const float DYNAMIC_CHECK_INTERVAL = 0.25f;
 
@@ -191,7 +190,7 @@ namespace OutlinerSpace
             if (boundProjectObject == projectRoot.gameObject)
             {
                 forceRebuild = true;
-                RefreshIfNeeded();
+                RefreshIfNeeded(null, null);
                 return;
             }
 
@@ -262,18 +261,14 @@ namespace OutlinerSpace
             scrollBackdrop = ElementTemplates.InstantiateScrollBackdrop(contentRect, "ScrollBackdrop");
 
             forceRebuild = true;
-            RefreshIfNeeded();
+            RefreshIfNeeded(null, null);
         }
 
         public static void ClearUI()
         {
             DestroyActiveRows();
-            if (scrollBackdrop != null)
-            {
-                scrollBackdrop.SetActive(false);
-                UnityEngine.Object.Destroy(scrollBackdrop);
-                scrollBackdrop = null;
-            }
+            ElementTemplates.DestroyGameObjectSafe(scrollBackdrop);
+            scrollBackdrop = null;
             boundProjectObject = null;
             sortDropdown = null;
             filterDropdown = null;
@@ -303,7 +298,53 @@ namespace OutlinerSpace
             forceRebuild = true;
         }
 
-        public static void Tick()
+        public static void GetExpandAllState(out bool hasContainers, out bool anyExpanded)
+        {
+            hasContainers = false;
+            anyExpanded = false;
+
+            for (int i = 0; i < headerRowViews.Count; i++)
+            {
+                HeaderRowView view = headerRowViews[i];
+                if (view == null || string.IsNullOrEmpty(view.BucketKey)) continue;
+
+                hasContainers = true;
+                if (GetBucketExpanded(view.BucketKey))
+                {
+                    anyExpanded = true;
+                    break;
+                }
+            }
+        }
+
+        public static void ToggleExpandAll()
+        {
+            bool hasContainers;
+            bool anyExpanded;
+            GetExpandAllState(out hasContainers, out anyExpanded);
+            if (!hasContainers) return;
+
+            bool nextExpanded = !anyExpanded;
+            bool changed = false;
+            for (int i = 0; i < headerRowViews.Count; i++)
+            {
+                HeaderRowView view = headerRowViews[i];
+                if (view == null || string.IsNullOrEmpty(view.BucketKey)) continue;
+
+                if (GetBucketExpanded(view.BucketKey) != nextExpanded)
+                {
+                    expandedStates[view.BucketKey] = nextExpanded;
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                RequestRebuild();
+            }
+        }
+
+        public static void Tick(Machine machine, List<BlockBehaviour> blocks)
         {
             if (contentRect == null || !ElementTemplates.HasBlockTemplate || !ElementTemplates.HasFileTemplate)
             {
@@ -315,7 +356,7 @@ namespace OutlinerSpace
             FixOpenDropdownListDirection(filterDropdown);
             FixOpenDropdownListDirection(subFilterDropdown);
 
-            RefreshIfNeeded();
+            RefreshIfNeeded(machine, blocks);
             UpdateRowVisuals();
         }
 
@@ -344,9 +385,7 @@ namespace OutlinerSpace
                 return null;
             }
 
-            Navigation nav = new Navigation();
-            nav.mode = Navigation.Mode.None;
-            dd.navigation = nav;
+            ElementTemplates.DisableNavigation(dd);
             ForceRectTransformDown(dd.template);
             dd.onValueChanged.AddListener(onChanged);
             return dd;
@@ -474,19 +513,21 @@ namespace OutlinerSpace
         // 更新・再構築
         // ------------------------------------------------------------------
 
-        private static void RefreshIfNeeded()
+        private static void RefreshIfNeeded(Machine machine, List<BlockBehaviour> blocks)
         {
-            Machine machine = Machine.Active();
-            if (machine == null || machine.BuildingBlocks == null) return;
+            Machine activeMachine = (machine != null) ? machine : Machine.Active();
+            if (activeMachine == null) return;
 
-            List<BlockBehaviour> blocks = machine.BuildingBlocks;
+            List<BlockBehaviour> sourceBlocks = (blocks != null) ? blocks : activeMachine.BuildingBlocks;
+            if (sourceBlocks == null) return;
+
             currentMode = ReadSelectedSortMode();
             currentFilterMode = ReadSelectedFilterMode();
 
             bool needCategory = (currentMode == SortMode.Category || currentFilterMode == FilterMode.Category);
             bool categoryJustLoaded = needCategory && EnsureCategoryCache();
 
-            int structureSig = ListController.ComputeStructureSignature(blocks);
+            int structureSig = ElementTemplates.ComputeStructureSignature(sourceBlocks);
             int visVer = BlockVisibilityHelper.VisibilityVersion;
             int dataVer = OutlinerState.DataVersion;
 
@@ -514,13 +555,22 @@ namespace OutlinerSpace
 
             List<LogicalItem> allItems = null;
             List<FolderTreeEntry> folderEntries = null;
+            bool staticFiltersPopulated = false;
             int dynamicSig = lastDynamicSignature;
 
             if (!needRebuild && isDynamicMode && Time.unscaledTime >= nextDynamicCheckTime)
             {
                 nextDynamicCheckTime = Time.unscaledTime + DYNAMIC_CHECK_INTERVAL;
-                allItems = BuildClassifiedItems(machine, currentMode, currentFilterMode, out folderEntries);
-                dynamicSig = ComputeDynamicSignature(allItems, currentMode, currentFilterMode);
+                // 動的変化の検知だけ行う回は、Group / Folder ツリー集計を省略
+                allItems = BuildClassifiedItems(
+                    activeMachine,
+                    sourceBlocks,
+                    currentMode,
+                    currentFilterMode,
+                    false,
+                    out folderEntries
+                );
+                dynamicSig = ComputeDynamicSignature(allItems, currentFilterMode);
                 if (dynamicSig != lastDynamicSignature)
                 {
                     needRebuild = true;
@@ -531,8 +581,21 @@ namespace OutlinerSpace
 
             if (allItems == null)
             {
-                allItems = BuildClassifiedItems(machine, currentMode, currentFilterMode, out folderEntries);
-                dynamicSig = ComputeDynamicSignature(allItems, currentMode, currentFilterMode);
+                allItems = BuildClassifiedItems(
+                    activeMachine,
+                    sourceBlocks,
+                    currentMode,
+                    currentFilterMode,
+                    true,
+                    out folderEntries
+                );
+                staticFiltersPopulated = true;
+                dynamicSig = ComputeDynamicSignature(allItems, currentFilterMode);
+            }
+            else if (!staticFiltersPopulated &&
+                     (currentFilterMode == FilterMode.Group || currentFilterMode == FilterMode.Folder))
+            {
+                PopulateGroupAndFolderData(allItems, currentFilterMode, out folderEntries);
             }
 
             List<LogicalItem> filteredItems;
@@ -875,53 +938,32 @@ namespace OutlinerSpace
                     selectableRows.Add(headerSelRow);
 
                     int capturedHeaderIndex = headerRowIndex;
-                    ListController.AttachRowClick(headerRow, headerBg, delegate
+                    ElementTemplates.AttachRowClick(headerRow, headerBg, delegate
                     {
                         BlockSelectionHelper.HandleSortListClick(capturedHeaderIndex, selectableRows);
                     });
 
-                    HideButtonRefs headerHideBtn = ListController.FindHideButton(headerRow.transform);
+                    HideButtonRefs headerHideBtn = ElementTemplates.FindHideButton(headerRow.transform);
                     if (headerHideBtn.Button != null)
                     {
-                        Navigation nav = new Navigation();
-                        nav.mode = Navigation.Mode.None;
-                        headerHideBtn.Button.navigation = nav;
+                        ElementTemplates.DisableNavigation(headerHideBtn.Button);
 
                         List<List<BlockBehaviour>> capturedMembers = memberEntries;
                         headerHideBtn.Button.onClick.AddListener(delegate
                         {
-                            bool nextHide = !AreAllEntriesHidden(capturedMembers);
+                            bool nextHide = !ElementTemplates.AreAllEntriesHidden(capturedMembers);
                             BlockVisibilityHelper.SetGroupHidden(capturedMembers, nextHide);
                         });
                     }
-                    ListController.ApplyHideIcons(headerHideBtn, AreAllEntriesHidden(memberEntries));
+                    ElementTemplates.ApplyHideIcons(headerHideBtn, ElementTemplates.AreAllEntriesHidden(memberEntries));
 
-                    Transform expandBtnT = ElementTemplates.FindExpandButton(headerRow.transform);
-                    if (expandBtnT != null)
+                    string capturedStateKey = stateKey;
+                    ElementTemplates.BindExpandButton(headerRow.transform, isExpanded, delegate
                     {
-                        RectTransform iconRect = ElementTemplates.FindButtonIconRect(expandBtnT);
-                        if (iconRect != null)
-                        {
-                            float angleZ = isExpanded ? 0f : UIController.COLLAPSED_ICON_ANGLE_Z;
-                            iconRect.localEulerAngles = new Vector3(0f, 0f, angleZ);
-                        }
-
-                        Button expandBtn = expandBtnT.GetComponent<Button>();
-                        if (expandBtn != null)
-                        {
-                            Navigation nav = new Navigation();
-                            nav.mode = Navigation.Mode.None;
-                            expandBtn.navigation = nav;
-
-                            string capturedStateKey = stateKey;
-                            expandBtn.onClick.AddListener(delegate
-                            {
-                                bool nextExpanded = !GetBucketExpanded(capturedStateKey);
-                                expandedStates[capturedStateKey] = nextExpanded;
-                                RequestRebuild();
-                            });
-                        }
-                    }
+                        bool nextExpanded = !GetBucketExpanded(capturedStateKey);
+                        expandedStates[capturedStateKey] = nextExpanded;
+                        RequestRebuild();
+                    });
 
                     HeaderRowView headerView = new HeaderRowView();
                     headerView.BucketKey = stateKey;
@@ -996,7 +1038,7 @@ namespace OutlinerSpace
             Color normalTextColor = Color.white;
             if (blockText != null)
             {
-                blockText.text = ListController.FormatBlockLabel(item.PlacementIndex, item.Rep, item.Blocks.Count);
+                blockText.text = ElementTemplates.FormatBlockLabel(item.PlacementIndex, item.Rep, item.Blocks.Count);
                 normalTextColor = blockText.color;
             }
 
@@ -1013,21 +1055,19 @@ namespace OutlinerSpace
 
             int capturedRowIndex = rowIndex;
             BlockBehaviour capturedRep = item.Rep;
-            ListController.AttachRowClick(blockRow, blockBg, delegate
+            ElementTemplates.AttachRowClick(blockRow, blockBg, delegate
             {
                 BlockSelectionHelper.HandleSortListClick(capturedRowIndex, selectableRows);
             });
-            ListController.BindChildButtonClick(blockRow.transform, "BlockButton", delegate
+            ElementTemplates.BindChildButtonClick(blockRow.transform, "BlockButton", delegate
             {
                 CameraHelper.FocusBlock(capturedRep);
             });
 
-            HideButtonRefs hideBtn = ListController.FindHideButton(blockRow.transform);
+            HideButtonRefs hideBtn = ElementTemplates.FindHideButton(blockRow.transform);
             if (hideBtn.Button != null)
             {
-                Navigation nav = new Navigation();
-                nav.mode = Navigation.Mode.None;
-                hideBtn.Button.navigation = nav;
+                ElementTemplates.DisableNavigation(hideBtn.Button);
 
                 List<BlockBehaviour> capturedEntry = item.Blocks;
                 hideBtn.Button.onClick.AddListener(delegate
@@ -1036,7 +1076,7 @@ namespace OutlinerSpace
                     BlockVisibilityHelper.SetEntryHidden(capturedEntry, nextHide);
                 });
             }
-            ListController.ApplyHideIcons(hideBtn, BlockVisibilityHelper.IsEntryHidden(item.Blocks));
+            ElementTemplates.ApplyHideIcons(hideBtn, BlockVisibilityHelper.IsEntryHidden(item.Blocks));
 
             MemberRowView memberView = new MemberRowView();
             memberView.BackgroundImage = blockBg;
@@ -1060,112 +1100,43 @@ namespace OutlinerSpace
             for (int i = 0; i < memberRowViews.Count; i++)
             {
                 MemberRowView view = memberRowViews[i];
-                if (view == null || view.Group == null || view.Group.Count == 0) continue;
+                if (view == null) continue;
 
-                BlockBehaviour rep = view.Group[0];
-                if (rep == null)
+                if (!ElementTemplates.UpdateBlockRowVisual(
+                    view.Group,
+                    view.BackgroundImage,
+                    view.NormalColor,
+                    view.LabelText,
+                    view.NormalTextColor,
+                    view.HideButton,
+                    selectedSet))
                 {
                     forceRebuild = true;
                     return;
                 }
-
-                bool isHidden = BlockVisibilityHelper.IsHidden(rep);
-                bool isSelected = !isHidden && selectedSet.Contains(rep);
-
-                if (view.BackgroundImage != null)
-                {
-                    Color targetColor = isSelected ? BlockSelectionHelper.SelectedRowColor : view.NormalColor;
-                    if (view.BackgroundImage.color != targetColor)
-                    {
-                        view.BackgroundImage.color = targetColor;
-                    }
-                }
-
-                if (view.LabelText != null)
-                {
-                    Color targetTextColor = isHidden
-                        ? ListController.MakeDimmedColor(view.NormalTextColor)
-                        : view.NormalTextColor;
-                    if (view.LabelText.color != targetTextColor)
-                    {
-                        view.LabelText.color = targetTextColor;
-                    }
-                }
-
-                ListController.ApplyHideIcons(view.HideButton, isHidden);
             }
 
             for (int i = 0; i < headerRowViews.Count; i++)
             {
                 HeaderRowView view = headerRowViews[i];
-                if (view == null || view.MemberEntries == null) continue;
+                if (view == null) continue;
 
-                int totalReps = 0;
-                int visibleReps = 0;
-                int hiddenReps = 0;
-                int selectedReps = 0;
-
-                for (int j = 0; j < view.MemberEntries.Count; j++)
-                {
-                    List<BlockBehaviour> entry = view.MemberEntries[j];
-                    if (entry == null || entry.Count == 0 || entry[0] == null)
-                    {
-                        forceRebuild = true;
-                        return;
-                    }
-
-                    totalReps++;
-                    if (BlockVisibilityHelper.IsHidden(entry[0]))
-                    {
-                        hiddenReps++;
-                    }
-                    else
-                    {
-                        visibleReps++;
-                        if (selectedSet.Contains(entry[0]))
-                        {
-                            selectedReps++;
-                        }
-                    }
-                }
-
-                bool allHidden = (totalReps > 0 && hiddenReps == totalReps);
                 bool isExplicitSelected = BlockSelectionHelper.IsSortBucketSelected(view.BucketKey);
 
-                if (view.BackgroundImage != null)
+                if (!ElementTemplates.UpdateContainerHeaderVisual(
+                    view.MemberEntries,
+                    isExplicitSelected,
+                    false,
+                    view.BackgroundImage,
+                    view.NormalColor,
+                    view.LabelText,
+                    view.NormalTextColor,
+                    view.HideButton,
+                    selectedSet))
                 {
-                    Color targetColor;
-                    if (isExplicitSelected || (visibleReps > 0 && selectedReps == visibleReps))
-                    {
-                        targetColor = BlockSelectionHelper.SelectedRowColor;
-                    }
-                    else if (selectedReps > 0)
-                    {
-                        targetColor = Color.Lerp(view.NormalColor, BlockSelectionHelper.SelectedRowColor, PARTIAL_SELECT_BLEND);
-                    }
-                    else
-                    {
-                        targetColor = view.NormalColor;
-                    }
-
-                    if (view.BackgroundImage.color != targetColor)
-                    {
-                        view.BackgroundImage.color = targetColor;
-                    }
+                    forceRebuild = true;
+                    return;
                 }
-
-                if (view.LabelText != null)
-                {
-                    Color targetTextColor = allHidden
-                        ? ListController.MakeDimmedColor(view.NormalTextColor)
-                        : view.NormalTextColor;
-                    if (view.LabelText.color != targetTextColor)
-                    {
-                        view.LabelText.color = targetTextColor;
-                    }
-                }
-
-                ListController.ApplyHideIcons(view.HideButton, allHidden);
             }
         }
 
@@ -1175,45 +1146,22 @@ namespace OutlinerSpace
 
         private static List<LogicalItem> BuildClassifiedItems(
             Machine machine,
+            List<BlockBehaviour> blocks,
             SortMode sortMode,
             FilterMode filterMode,
+            bool includeStaticFilters,
             out List<FolderTreeEntry> folderEntries)
         {
             folderEntries = null;
             List<LogicalItem> items = new List<LogicalItem>();
-            if (machine == null || machine.BuildingBlocks == null) return items;
+            if (machine == null || blocks == null) return items;
 
-            List<List<BlockBehaviour>> logicalEntries = BlockSelectionHelper.BuildLogicalEntries(machine.BuildingBlocks);
+            List<List<BlockBehaviour>> logicalEntries = BlockSelectionHelper.BuildLogicalEntries(blocks);
             Transform machineRoot = machine.BuildingMachine;
 
             bool needCategory = (sortMode == SortMode.Category || filterMode == FilterMode.Category);
             bool needSkin = (sortMode == SortMode.Skin || filterMode == FilterMode.Skin);
             bool needKeybind = (sortMode == SortMode.Keybind || filterMode == FilterMode.Keybind);
-            bool needGroup = (filterMode == FilterMode.Group);
-            bool needFolder = (filterMode == FilterMode.Folder);
-
-            HashSet<Guid> activeRepGuids = null;
-            Dictionary<Guid, List<string>> groupsByGuid = null;
-            if (needGroup)
-            {
-                groupsByGuid = BuildGroupsByGuidMap();
-            }
-
-            Dictionary<Guid, HashSet<string>> ancestorFoldersByGuid = null;
-            HashSet<Guid> nonRootGuids = null;
-            if (needFolder)
-            {
-                activeRepGuids = new HashSet<Guid>();
-                for (int i = 0; i < logicalEntries.Count; i++)
-                {
-                    List<BlockBehaviour> entry = logicalEntries[i];
-                    if (entry != null && entry.Count > 0 && entry[0] != null && entry[0].Guid != Guid.Empty)
-                    {
-                        activeRepGuids.Add(entry[0].Guid);
-                    }
-                }
-                folderEntries = BuildFolderTreeData(activeRepGuids, out ancestorFoldersByGuid, out nonRootGuids);
-            }
 
             for (int i = 0; i < logicalEntries.Count; i++)
             {
@@ -1256,17 +1204,58 @@ namespace OutlinerSpace
                     }
                 }
 
-                if (needGroup)
+                AssignSortKey(item, machineRoot, sortMode);
+                items.Add(item);
+            }
+
+            if (includeStaticFilters &&
+                (filterMode == FilterMode.Group || filterMode == FilterMode.Folder))
+            {
+                PopulateGroupAndFolderData(items, filterMode, out folderEntries);
+            }
+
+            return items;
+        }
+
+        private static void PopulateGroupAndFolderData(
+            List<LogicalItem> items,
+            FilterMode filterMode,
+            out List<FolderTreeEntry> folderEntries)
+        {
+            folderEntries = null;
+            if (items == null) return;
+
+            if (filterMode == FilterMode.Group)
+            {
+                Dictionary<Guid, List<string>> groupsByGuid = BuildGroupsByGuidMap();
+                for (int i = 0; i < items.Count; i++)
                 {
+                    LogicalItem item = items[i];
                     List<string> gIds;
                     if (item.RepGuid != Guid.Empty && groupsByGuid.TryGetValue(item.RepGuid, out gIds))
                     {
                         item.GroupIds = gIds;
                     }
                 }
-
-                if (needFolder)
+            }
+            else if (filterMode == FilterMode.Folder)
+            {
+                HashSet<Guid> activeRepGuids = new HashSet<Guid>();
+                for (int i = 0; i < items.Count; i++)
                 {
+                    if (items[i].RepGuid != Guid.Empty)
+                    {
+                        activeRepGuids.Add(items[i].RepGuid);
+                    }
+                }
+
+                Dictionary<Guid, HashSet<string>> ancestorFoldersByGuid;
+                HashSet<Guid> nonRootGuids;
+                folderEntries = BuildFolderTreeData(activeRepGuids, out ancestorFoldersByGuid, out nonRootGuids);
+
+                for (int i = 0; i < items.Count; i++)
+                {
+                    LogicalItem item = items[i];
                     HashSet<string> anc;
                     if (item.RepGuid != Guid.Empty && ancestorFoldersByGuid.TryGetValue(item.RepGuid, out anc))
                     {
@@ -1274,12 +1263,7 @@ namespace OutlinerSpace
                     }
                     item.IsInRootFolder = (item.RepGuid == Guid.Empty || !nonRootGuids.Contains(item.RepGuid));
                 }
-
-                AssignSortKey(item, machineRoot, sortMode);
-                items.Add(item);
             }
-
-            return items;
         }
 
         private static void AssignSortKey(LogicalItem item, Transform machineRoot, SortMode mode)
@@ -1289,11 +1273,6 @@ namespace OutlinerSpace
             switch (mode)
             {
                 case SortMode.Placement:
-                    item.BucketKey = item.PlacementIndex.ToString();
-                    item.BucketLabel = item.CleanName;
-                    item.SortGroupOrder = 0;
-                    item.SortIntValue = item.PlacementIndex;
-                    item.SortTextValue = "";
                     break;
 
                 case SortMode.BlockId:
@@ -1730,9 +1709,8 @@ namespace OutlinerSpace
             for (int i = 0; i < folders.Count; i++)
             {
                 OutlinerFolderData f = folders[i];
-                if (f == null || string.IsNullOrEmpty(f.Id) || visitedFolders.Contains(f.Id)) continue;
+                if (f == null || string.IsNullOrEmpty(f.Id) || !visitedFolders.Add(f.Id)) continue;
 
-                visitedFolders.Add(f.Id);
                 FolderTreeEntry entry = new FolderTreeEntry();
                 entry.Id = f.Id;
                 entry.DisplayPath = string.IsNullOrEmpty(f.Name) ? "Folder" : f.Name;
@@ -2149,7 +2127,7 @@ namespace OutlinerSpace
             return rawName.Replace("(Clone)", "").Trim();
         }
 
-        private static int ComputeDynamicSignature(List<LogicalItem> items, SortMode sortMode, FilterMode filterMode)
+        private static int ComputeDynamicSignature(List<LogicalItem> items, FilterMode filterMode)
         {
             unchecked
             {
@@ -2213,34 +2191,11 @@ namespace OutlinerSpace
             cg.blocksRaycasts = false;
         }
 
-        private static bool AreAllEntriesHidden(List<List<BlockBehaviour>> entries)
-        {
-            if (entries == null || entries.Count == 0) return false;
-
-            int validCount = 0;
-            for (int i = 0; i < entries.Count; i++)
-            {
-                List<BlockBehaviour> entry = entries[i];
-                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
-
-                validCount++;
-                if (!BlockVisibilityHelper.IsHidden(entry[0]))
-                {
-                    return false;
-                }
-            }
-            return validCount > 0;
-        }
-
         private static void DestroyActiveRows()
         {
             for (int i = 0; i < activeRows.Count; i++)
             {
-                if (activeRows[i] != null)
-                {
-                    activeRows[i].SetActive(false);
-                    UnityEngine.Object.Destroy(activeRows[i]);
-                }
+                ElementTemplates.DestroyGameObjectSafe(activeRows[i]);
             }
             activeRows.Clear();
             headerRowViews.Clear();

@@ -16,15 +16,6 @@ namespace OutlinerSpace
 
         private static int visibilityVersion = 0;
 
-        public static int HiddenCount
-        {
-            get
-            {
-                PruneDestroyedBlocks();
-                return hiddenBlocks.Count;
-            }
-        }
-
         public static int VisibilityVersion
         {
             get { return visibilityVersion; }
@@ -46,31 +37,11 @@ namespace OutlinerSpace
             if (StatMaster.levelSimulating) return false;
             if (entry == null || entry.Count == 0) return false;
 
-            bool changed = false;
-            for (int i = 0; i < entry.Count; i++)
-            {
-                BlockBehaviour bb = entry[i];
-                if (bb == null) continue;
-
-                if (hide)
-                {
-                    if (HideBlockInternal(bb)) changed = true;
-                }
-                else
-                {
-                    if (ShowBlockInternal(bb)) changed = true;
-                }
-            }
-
+            bool changed = ApplyVisibilityToEntry(entry, hide);
             if (changed)
             {
-                visibilityVersion++;
-                if (hide)
-                {
-                    StripHiddenFromSelection();
-                }
+                NotifyVisibilityChanged(hide);
             }
-
             return changed;
         }
 
@@ -82,34 +53,16 @@ namespace OutlinerSpace
             bool changed = false;
             for (int i = 0; i < memberEntries.Count; i++)
             {
-                List<BlockBehaviour> entry = memberEntries[i];
-                if (entry == null) continue;
-
-                for (int j = 0; j < entry.Count; j++)
+                if (ApplyVisibilityToEntry(memberEntries[i], hide))
                 {
-                    BlockBehaviour bb = entry[j];
-                    if (bb == null) continue;
-
-                    if (hide)
-                    {
-                        if (HideBlockInternal(bb)) changed = true;
-                    }
-                    else
-                    {
-                        if (ShowBlockInternal(bb)) changed = true;
-                    }
+                    changed = true;
                 }
             }
 
             if (changed)
             {
-                visibilityVersion++;
-                if (hide)
-                {
-                    StripHiddenFromSelection();
-                }
+                NotifyVisibilityChanged(hide);
             }
-
             return changed;
         }
 
@@ -165,20 +118,9 @@ namespace OutlinerSpace
             if (StatMaster.levelSimulating) return;
             if (blocksToHide == null || blocksToHide.Count == 0) return;
 
-            bool changed = false;
-            for (int i = 0; i < blocksToHide.Count; i++)
+            if (ApplyVisibilityToEntry(blocksToHide, true))
             {
-                BlockBehaviour bb = blocksToHide[i];
-                if (bb != null && HideBlockInternal(bb))
-                {
-                    changed = true;
-                }
-            }
-
-            if (changed)
-            {
-                visibilityVersion++;
-                StripHiddenFromSelection();
+                NotifyVisibilityChanged(true);
             }
         }
 
@@ -215,13 +157,14 @@ namespace OutlinerSpace
             if (!hasHidden) return;
 
             List<ISelectable> remaining = new List<ISelectable>();
+            HashSet<ISelectable> seen = new HashSet<ISelectable>();
             for (int i = 0; i < current.Count; i++)
             {
                 BlockBehaviour bb = current[i];
                 if (bb == null || IsHidden(bb)) continue;
 
                 ISelectable selectable = bb as ISelectable;
-                if (selectable != null && !remaining.Contains(selectable))
+                if (selectable != null && seen.Add(selectable))
                 {
                     remaining.Add(selectable);
                 }
@@ -231,6 +174,37 @@ namespace OutlinerSpace
             if (remaining.Count > 0)
             {
                 sc.Select(new List<ISelectable>(), remaining);
+            }
+        }
+
+        private static bool ApplyVisibilityToEntry(List<BlockBehaviour> entry, bool hide)
+        {
+            if (entry == null || entry.Count == 0) return false;
+
+            bool changed = false;
+            for (int i = 0; i < entry.Count; i++)
+            {
+                BlockBehaviour bb = entry[i];
+                if (bb == null) continue;
+
+                if (hide)
+                {
+                    if (HideBlockInternal(bb)) changed = true;
+                }
+                else
+                {
+                    if (ShowBlockInternal(bb)) changed = true;
+                }
+            }
+            return changed;
+        }
+
+        private static void NotifyVisibilityChanged(bool hidAny)
+        {
+            visibilityVersion++;
+            if (hidAny)
+            {
+                StripHiddenFromSelection();
             }
         }
 

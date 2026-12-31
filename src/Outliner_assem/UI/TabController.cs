@@ -14,7 +14,6 @@ namespace OutlinerSpace
     public static class TabController
     {
         private static GameObject boundProjectObject;
-
         private static GameObject hierarchyTab;
         private static GameObject groupTab;
         private static GameObject sortTab;
@@ -27,7 +26,7 @@ namespace OutlinerSpace
         private static readonly Color normalTabColor = new Color(0.023529412f, 0.023529412f, 0.05490196f, 0.39215687f);
         private static readonly Color activeTabColor = new Color(0.18f, 0.36f, 0.55f, 0.85f);
 
-        private static TabType currentTab = TabType.Hierarchy;
+        private static TabType currentTab = TabType.Group;
 
         public static TabType CurrentTab
         {
@@ -42,7 +41,6 @@ namespace OutlinerSpace
                 return;
             }
 
-            // 同一オブジェクトへの二重リスナー登録を防止
             if (boundProjectObject == projectRoot.gameObject)
             {
                 SwitchTab(currentTab);
@@ -109,6 +107,8 @@ namespace OutlinerSpace
             {
                 SortListController.RequestRebuild();
             }
+
+            UIController.ForceRefreshExpandAllButton();
         }
 
         private static Image BindTabButton(Transform mainPanel, string buttonName, TabType targetTab)
@@ -128,9 +128,7 @@ namespace OutlinerSpace
             Button btn = btnTransform.GetComponent<Button>();
             if (btn != null)
             {
-                Navigation nav = new Navigation();
-                nav.mode = Navigation.Mode.None;
-                btn.navigation = nav;
+                ElementTemplates.DisableNavigation(btn);
 
                 TabType captured = targetTab;
                 btn.onClick.AddListener(delegate

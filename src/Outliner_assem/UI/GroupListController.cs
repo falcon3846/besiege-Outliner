@@ -14,7 +14,6 @@ namespace OutlinerSpace
         private const string CONTENT_REL_PATH = "Viewport/Content";
         private const float BOTTOM_PADDING = 6f;
         private const float MEMBER_INDENT_X = 16f;
-        private const float PARTIAL_SELECT_BLEND = 0.45f;
 
         private class GroupRowView
         {
@@ -64,6 +63,7 @@ namespace OutlinerSpace
         private static RectTransform insertLineRect;
 
         private static readonly List<GameObject> activeRows = new List<GameObject>();
+        private static readonly List<OutlinerGroupData> activeGroups = new List<OutlinerGroupData>();
         private static readonly List<GroupRowView> groupRowViews = new List<GroupRowView>();
         private static readonly List<MemberRowView> memberRowViews = new List<MemberRowView>();
         private static readonly List<OutlinerSelectableRow> selectableRows = new List<OutlinerSelectableRow>();
@@ -125,23 +125,18 @@ namespace OutlinerSpace
             insertLineRect = DragDropHelper.CreateInsertLine(contentRect, "GroupInsertLine");
 
             forceRebuild = true;
-            RefreshIfNeeded();
+            RefreshIfNeeded(null);
         }
 
         public static void ClearUI()
         {
             CancelDrag();
             DestroyActiveRows();
-            if (scrollBackdrop != null)
-            {
-                scrollBackdrop.SetActive(false);
-                UnityEngine.Object.Destroy(scrollBackdrop);
-                scrollBackdrop = null;
-            }
+            ElementTemplates.DestroyGameObjectSafe(scrollBackdrop);
+            scrollBackdrop = null;
             if (insertLineRect != null)
             {
-                insertLineRect.gameObject.SetActive(false);
-                UnityEngine.Object.Destroy(insertLineRect.gameObject);
+                ElementTemplates.DestroyGameObjectSafe(insertLineRect.gameObject);
                 insertLineRect = null;
             }
             scrollViewRect = null;
@@ -158,7 +153,52 @@ namespace OutlinerSpace
             forceRebuild = true;
         }
 
-        public static void Tick()
+        public static void GetExpandAllState(out bool hasContainers, out bool anyExpanded)
+        {
+            hasContainers = false;
+            anyExpanded = false;
+
+            for (int i = 0; i < activeGroups.Count; i++)
+            {
+                OutlinerGroupData g = activeGroups[i];
+                if (g == null) continue;
+
+                hasContainers = true;
+                if (g.IsExpanded)
+                {
+                    anyExpanded = true;
+                    break;
+                }
+            }
+        }
+
+        public static void ToggleExpandAll()
+        {
+            bool hasContainers;
+            bool anyExpanded;
+            GetExpandAllState(out hasContainers, out anyExpanded);
+            if (!hasContainers) return;
+
+            bool nextExpanded = !anyExpanded;
+            bool changed = false;
+            for (int i = 0; i < activeGroups.Count; i++)
+            {
+                OutlinerGroupData g = activeGroups[i];
+                if (g != null && g.IsExpanded != nextExpanded)
+                {
+                    g.IsExpanded = nextExpanded;
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                OutlinerState.MarkDirty();
+                RequestRebuild();
+            }
+        }
+
+        public static void Tick(List<BlockBehaviour> blocks)
         {
             if (contentRect == null || !ElementTemplates.HasBlockTemplate || !ElementTemplates.HasFileTemplate)
             {
@@ -173,7 +213,7 @@ namespace OutlinerSpace
                     CancelDrag();
                 }
                 else if (lastDragEventData != null &&
-                    DragDropHelper.UpdateEdgeAutoScroll(scrollRect, viewportRect, contentRect, lastDragEventData))
+                         DragDropHelper.UpdateEdgeAutoScroll(scrollRect, viewportRect, contentRect, lastDragEventData))
                 {
                     UpdateDropPreview(lastDragEventData);
                 }
@@ -182,22 +222,26 @@ namespace OutlinerSpace
                 return;
             }
 
-            RefreshIfNeeded();
+            RefreshIfNeeded(blocks);
             UpdateRowVisuals();
         }
 
-        private static void RefreshIfNeeded()
+        private static void RefreshIfNeeded(List<BlockBehaviour> blocks)
         {
             if (contentRect == null || !ElementTemplates.HasBlockTemplate || !ElementTemplates.HasFileTemplate)
             {
                 return;
             }
 
-            Machine machine = Machine.Active();
-            if (machine == null || machine.BuildingBlocks == null) return;
+            List<BlockBehaviour> sourceBlocks = blocks;
+            if (sourceBlocks == null)
+            {
+                Machine machine = Machine.Active();
+                if (machine == null || machine.BuildingBlocks == null) return;
+                sourceBlocks = machine.BuildingBlocks;
+            }
 
-            List<BlockBehaviour> blocks = machine.BuildingBlocks;
-            int signature = ListController.ComputeStructureSignature(blocks);
+            int signature = ElementTemplates.ComputeStructureSignature(sourceBlocks);
             int version = OutlinerState.DataVersion;
 
             if (!forceRebuild && signature == lastStructureSignature && version == lastDataVersion)
@@ -208,7 +252,7 @@ namespace OutlinerSpace
             lastStructureSignature = signature;
             lastDataVersion = version;
             forceRebuild = false;
-            RebuildGroupList(blocks);
+            RebuildGroupList(sourceBlocks);
         }
 
         private static void RebuildGroupList(List<BlockBehaviour> allBlocks)
@@ -236,6 +280,7 @@ namespace OutlinerSpace
                     "GroupRow_" + (i + 1)
                 );
                 if (groupRow == null) continue;
+                activeGroups.Add(group);
 
                 float groupTopY = cursorY;
                 ElementTemplates.ApplyRowRect(
@@ -286,10 +331,11 @@ namespace OutlinerSpace
                 dragRows.Add(groupMeta);
 
                 int capturedGroupRowIndex = groupRowIndex;
-                ListController.AttachRowClick(groupRow, groupBg, delegate
+                ElementTemplates.AttachRowClick(groupRow, groupBg, delegate
                 {
                     BlockSelectionHelper.HandleGroupListClick(capturedGroupRowIndex, selectableRows);
                 });
+
                 DragDropHelper.AttachDragHandle(
                     groupRow.transform,
                     capturedGroupRowIndex,
@@ -299,21 +345,26 @@ namespace OutlinerSpace
                     OnRowCancelDrag
                 );
 
-                HideButtonRefs groupHideBtn = ListController.FindHideButton(groupRow.transform);
+                HideButtonRefs groupHideBtn = ElementTemplates.FindHideButton(groupRow.transform);
                 if (groupHideBtn.Button != null)
                 {
-                    Navigation nav = new Navigation();
-                    nav.mode = Navigation.Mode.None;
-                    groupHideBtn.Button.navigation = nav;
+                    ElementTemplates.DisableNavigation(groupHideBtn.Button);
 
                     List<List<BlockBehaviour>> capturedMembers = resolved.MemberEntries;
                     groupHideBtn.Button.onClick.AddListener(delegate
                     {
-                        bool nextHide = !AreAllMembersHidden(capturedMembers);
+                        bool nextHide = !ElementTemplates.AreAllEntriesHidden(capturedMembers);
                         BlockVisibilityHelper.SetGroupHidden(capturedMembers, nextHide);
                     });
                 }
-                ListController.ApplyHideIcons(groupHideBtn, AreAllMembersHidden(resolved.MemberEntries));
+                ElementTemplates.ApplyHideIcons(groupHideBtn, ElementTemplates.AreAllEntriesHidden(resolved.MemberEntries));
+
+                OutlinerGroupData capturedGroup = group;
+                ElementTemplates.BindExpandButton(groupRow.transform, group.IsExpanded, delegate
+                {
+                    capturedGroup.IsExpanded = !capturedGroup.IsExpanded;
+                    RequestRebuild();
+                });
 
                 GroupRowView groupView = new GroupRowView();
                 groupView.GroupId = group.Id;
@@ -324,32 +375,6 @@ namespace OutlinerSpace
                 groupView.HideButton = groupHideBtn;
                 groupView.MemberEntries = resolved.MemberEntries;
                 groupRowViews.Add(groupView);
-
-                Transform expandBtnT = ElementTemplates.FindExpandButton(groupRow.transform);
-                if (expandBtnT != null)
-                {
-                    RectTransform iconRect = ElementTemplates.FindButtonIconRect(expandBtnT);
-                    if (iconRect != null)
-                    {
-                        float angleZ = group.IsExpanded ? 0f : UIController.COLLAPSED_ICON_ANGLE_Z;
-                        iconRect.localEulerAngles = new Vector3(0f, 0f, angleZ);
-                    }
-
-                    Button expandBtn = expandBtnT.GetComponent<Button>();
-                    if (expandBtn != null)
-                    {
-                        Navigation nav = new Navigation();
-                        nav.mode = Navigation.Mode.None;
-                        expandBtn.navigation = nav;
-
-                        OutlinerGroupData capturedGroup = group;
-                        expandBtn.onClick.AddListener(delegate
-                        {
-                            capturedGroup.IsExpanded = !capturedGroup.IsExpanded;
-                            RequestRebuild();
-                        });
-                    }
-                }
 
                 activeRows.Add(groupRow);
 
@@ -388,7 +413,7 @@ namespace OutlinerSpace
                     Color blockNormalTextColor = Color.white;
                     if (blockText != null)
                     {
-                        blockText.text = ListController.FormatBlockLabel(placementIndex, rep, entry.Count);
+                        blockText.text = ElementTemplates.FormatBlockLabel(placementIndex, rep, entry.Count);
                         blockNormalTextColor = blockText.color;
                     }
 
@@ -416,14 +441,15 @@ namespace OutlinerSpace
 
                     int capturedMemberRowIndex = memberRowIndex;
                     BlockBehaviour capturedRep = rep;
-                    ListController.AttachRowClick(blockRow, blockBg, delegate
+                    ElementTemplates.AttachRowClick(blockRow, blockBg, delegate
                     {
                         BlockSelectionHelper.HandleGroupListClick(capturedMemberRowIndex, selectableRows);
                     });
-                    ListController.BindChildButtonClick(blockRow.transform, "BlockButton", delegate
+                    ElementTemplates.BindChildButtonClick(blockRow.transform, "BlockButton", delegate
                     {
                         CameraHelper.FocusBlock(capturedRep);
                     });
+
                     DragDropHelper.AttachDragHandle(
                         blockRow.transform,
                         capturedMemberRowIndex,
@@ -433,12 +459,10 @@ namespace OutlinerSpace
                         OnRowCancelDrag
                     );
 
-                    HideButtonRefs memberHideBtn = ListController.FindHideButton(blockRow.transform);
+                    HideButtonRefs memberHideBtn = ElementTemplates.FindHideButton(blockRow.transform);
                     if (memberHideBtn.Button != null)
                     {
-                        Navigation nav = new Navigation();
-                        nav.mode = Navigation.Mode.None;
-                        memberHideBtn.Button.navigation = nav;
+                        ElementTemplates.DisableNavigation(memberHideBtn.Button);
 
                         List<BlockBehaviour> capturedEntry = entry;
                         memberHideBtn.Button.onClick.AddListener(delegate
@@ -447,7 +471,7 @@ namespace OutlinerSpace
                             BlockVisibilityHelper.SetEntryHidden(capturedEntry, nextHide);
                         });
                     }
-                    ListController.ApplyHideIcons(memberHideBtn, BlockVisibilityHelper.IsEntryHidden(entry));
+                    ElementTemplates.ApplyHideIcons(memberHideBtn, BlockVisibilityHelper.IsEntryHidden(entry));
 
                     MemberRowView memberView = new MemberRowView();
                     memberView.BackgroundImage = blockBg;
@@ -522,21 +546,21 @@ namespace OutlinerSpace
 
                 if (selectedSet.Contains(grabbed.RepGuid))
                 {
-                    // 元グループ内の表示順を優先し、他の選択中ブロックも続けて収集
+                    HashSet<Guid> added = new HashSet<Guid>();
                     for (int i = 0; i < dragRows.Count; i++)
                     {
                         DragRowMeta m = dragRows[i];
                         if (m != null && !m.IsGroupHeader &&
                             m.GroupId == dragSourceGroupId &&
                             selectedSet.Contains(m.RepGuid) &&
-                            !draggedBlockGuids.Contains(m.RepGuid))
+                            added.Add(m.RepGuid))
                         {
                             draggedBlockGuids.Add(m.RepGuid);
                         }
                     }
                     for (int i = 0; i < selectedGuids.Count; i++)
                     {
-                        if (!draggedBlockGuids.Contains(selectedGuids[i]))
+                        if (added.Add(selectedGuids[i]))
                         {
                             draggedBlockGuids.Add(selectedGuids[i]);
                         }
@@ -555,7 +579,6 @@ namespace OutlinerSpace
             hasValidDrop = false;
             dropIntoGroup = false;
             DragDropHelper.SetDragging(true);
-
             ApplyDraggedRowVisuals(true);
             UpdateDropPreview(eventData);
         }
@@ -563,7 +586,6 @@ namespace OutlinerSpace
         private static void OnRowDrag(int rowIndex, PointerEventData eventData)
         {
             if (!isDragging) return;
-
             lastDragEventData = eventData;
             UpdateDropPreview(eventData);
         }
@@ -630,7 +652,6 @@ namespace OutlinerSpace
             {
                 ApplyDraggedRowVisuals(false);
             }
-
             isDragging = false;
             draggingGroupHeaders = false;
             dragSourceGroupId = "";
@@ -664,8 +685,8 @@ namespace OutlinerSpace
                     else
                     {
                         isTarget = !m.IsGroupHeader &&
-                            m.GroupId == dragSourceGroupId &&
-                            draggedBlockGuids.Contains(m.RepGuid);
+                                   m.GroupId == dragSourceGroupId &&
+                                   draggedBlockGuids.Contains(m.RepGuid);
                     }
                 }
 
@@ -748,7 +769,6 @@ namespace OutlinerSpace
                     break;
                 }
             }
-
             if (hitRow == null)
             {
                 hitRow = dragRows[dragRows.Count - 1];
@@ -756,7 +776,6 @@ namespace OutlinerSpace
 
             if (hitRow.IsVirtualGroup)
             {
-                // ungrouped へのドロップは、元がユーザーグループのときだけ有効（グループから除外）
                 if (dragSourceGroupId == OutlinerState.UNGROUPED_GROUP_ID)
                 {
                     DragDropHelper.HideInsertLine(insertLineRect);
@@ -794,7 +813,7 @@ namespace OutlinerSpace
         }
 
         // ------------------------------------------------------------------
-        // 表示更新・ユーティリティ
+        // 表示更新・破棄
         // ------------------------------------------------------------------
 
         private static void UpdateRowVisuals()
@@ -806,151 +825,55 @@ namespace OutlinerSpace
             for (int i = 0; i < memberRowViews.Count; i++)
             {
                 MemberRowView view = memberRowViews[i];
-                if (view == null || view.Group == null || view.Group.Count == 0) continue;
+                if (view == null) continue;
 
-                BlockBehaviour rep = view.Group[0];
-                if (rep == null)
+                if (!ElementTemplates.UpdateBlockRowVisual(
+                    view.Group,
+                    view.BackgroundImage,
+                    view.NormalColor,
+                    view.LabelText,
+                    view.NormalTextColor,
+                    view.HideButton,
+                    selectedSet))
                 {
                     forceRebuild = true;
                     return;
                 }
-
-                bool isHidden = BlockVisibilityHelper.IsHidden(rep);
-                bool isSelected = !isHidden && selectedSet.Contains(rep);
-
-                if (view.BackgroundImage != null)
-                {
-                    Color targetColor = isSelected ? BlockSelectionHelper.SelectedRowColor : view.NormalColor;
-                    if (view.BackgroundImage.color != targetColor)
-                    {
-                        view.BackgroundImage.color = targetColor;
-                    }
-                }
-
-                if (view.LabelText != null)
-                {
-                    Color targetTextColor = isHidden
-                        ? ListController.MakeDimmedColor(view.NormalTextColor)
-                        : view.NormalTextColor;
-                    if (view.LabelText.color != targetTextColor)
-                    {
-                        view.LabelText.color = targetTextColor;
-                    }
-                }
-
-                ListController.ApplyHideIcons(view.HideButton, isHidden);
             }
 
             for (int i = 0; i < groupRowViews.Count; i++)
             {
                 GroupRowView view = groupRowViews[i];
-                if (view == null || view.MemberEntries == null) continue;
+                if (view == null) continue;
 
-                int totalReps = 0;
-                int visibleReps = 0;
-                int hiddenReps = 0;
-                int selectedReps = 0;
-
-                for (int j = 0; j < view.MemberEntries.Count; j++)
-                {
-                    List<BlockBehaviour> entry = view.MemberEntries[j];
-                    if (entry == null || entry.Count == 0 || entry[0] == null)
-                    {
-                        forceRebuild = true;
-                        return;
-                    }
-
-                    totalReps++;
-                    bool entryHidden = BlockVisibilityHelper.IsHidden(entry[0]);
-                    if (entryHidden)
-                    {
-                        hiddenReps++;
-                    }
-                    else
-                    {
-                        visibleReps++;
-                        if (selectedSet.Contains(entry[0]))
-                        {
-                            selectedReps++;
-                        }
-                    }
-                }
-
-                bool allHidden = (totalReps > 0 && hiddenReps == totalReps);
                 bool isExplicitSelected = BlockSelectionHelper.IsGroupSelected(view.GroupId);
                 bool isDropTarget = isDragging && hasValidDrop && dropIntoGroup && dropTargetGroupId == view.GroupId;
 
-                if (view.BackgroundImage != null)
+                if (!ElementTemplates.UpdateContainerHeaderVisual(
+                    view.MemberEntries,
+                    isExplicitSelected,
+                    isDropTarget,
+                    view.BackgroundImage,
+                    view.NormalColor,
+                    view.LabelText,
+                    view.NormalTextColor,
+                    view.HideButton,
+                    selectedSet))
                 {
-                    Color targetColor;
-                    if (isDropTarget)
-                    {
-                        targetColor = DragDropHelper.DropIntoHighlightColor;
-                    }
-                    else if (isExplicitSelected || (visibleReps > 0 && selectedReps == visibleReps))
-                    {
-                        targetColor = BlockSelectionHelper.SelectedRowColor;
-                    }
-                    else if (selectedReps > 0)
-                    {
-                        targetColor = Color.Lerp(view.NormalColor, BlockSelectionHelper.SelectedRowColor, PARTIAL_SELECT_BLEND);
-                    }
-                    else
-                    {
-                        targetColor = view.NormalColor;
-                    }
-
-                    if (view.BackgroundImage.color != targetColor)
-                    {
-                        view.BackgroundImage.color = targetColor;
-                    }
-                }
-
-                if (view.LabelText != null)
-                {
-                    Color targetTextColor = allHidden
-                        ? ListController.MakeDimmedColor(view.NormalTextColor)
-                        : view.NormalTextColor;
-                    if (view.LabelText.color != targetTextColor)
-                    {
-                        view.LabelText.color = targetTextColor;
-                    }
-                }
-
-                ListController.ApplyHideIcons(view.HideButton, allHidden);
-            }
-        }
-
-        private static bool AreAllMembersHidden(List<List<BlockBehaviour>> memberEntries)
-        {
-            if (memberEntries == null || memberEntries.Count == 0) return false;
-
-            int validCount = 0;
-            for (int i = 0; i < memberEntries.Count; i++)
-            {
-                List<BlockBehaviour> entry = memberEntries[i];
-                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
-
-                validCount++;
-                if (!BlockVisibilityHelper.IsHidden(entry[0]))
-                {
-                    return false;
+                    forceRebuild = true;
+                    return;
                 }
             }
-            return validCount > 0;
         }
 
         private static void DestroyActiveRows()
         {
             for (int i = 0; i < activeRows.Count; i++)
             {
-                if (activeRows[i] != null)
-                {
-                    activeRows[i].SetActive(false);
-                    UnityEngine.Object.Destroy(activeRows[i]);
-                }
+                ElementTemplates.DestroyGameObjectSafe(activeRows[i]);
             }
             activeRows.Clear();
+            activeGroups.Clear();
             groupRowViews.Clear();
             memberRowViews.Clear();
             selectableRows.Clear();

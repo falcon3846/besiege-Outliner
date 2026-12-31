@@ -31,6 +31,7 @@ namespace OutlinerSpace
         private static OutlinerMachineData currentData = new OutlinerMachineData();
         private static int dataVersion = 1;
 
+        // 仮想グループ「ungrouped」の開閉状態を維持するためインスタンスを保持する
         private static readonly OutlinerGroupData ungroupedGroup = CreateUngroupedGroup();
 
         public static OutlinerMachineData CurrentData
@@ -64,6 +65,21 @@ namespace OutlinerSpace
         // ------------------------------------------------------------------
         // コアブロック先頭正規化（フォルダ格納を許可しつつ物理先頭を維持）
         // ------------------------------------------------------------------
+
+        public static Guid FindPrimaryCoreGuid(List<BlockBehaviour> blocks)
+        {
+            if (blocks == null) return Guid.Empty;
+
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                BlockBehaviour bb = blocks[i];
+                if (bb != null && bb.BlockID == 0 && bb.Guid != Guid.Empty)
+                {
+                    return bb.Guid;
+                }
+            }
+            return Guid.Empty;
+        }
 
         public static Guid FindPrimaryCoreGuid(List<List<BlockBehaviour>> logicalEntries)
         {
@@ -227,19 +243,7 @@ namespace OutlinerSpace
                 return folder;
             }
 
-            List<Guid> movableGuids = new List<Guid>();
-            if (memberGuids != null)
-            {
-                for (int i = 0; i < memberGuids.Count; i++)
-                {
-                    Guid g = memberGuids[i];
-                    if (g != Guid.Empty && !movableGuids.Contains(g))
-                    {
-                        movableGuids.Add(g);
-                    }
-                }
-            }
-
+            List<Guid> movableGuids = CollectUniqueValidGuids(memberGuids);
             if (movableGuids.Count == 0)
             {
                 CurrentData.AddChildFolder("", folder.Id);
@@ -322,9 +326,7 @@ namespace OutlinerSpace
             OutlinerFolderData folder = FindFolderById(folderId);
             if (folder == null) return false;
 
-            string cleaned = (newName != null)
-                ? newName.Replace("\r", "").Replace("\n", "").Trim()
-                : "";
+            string cleaned = SanitizeDisplayName(newName);
             if (string.IsNullOrEmpty(cleaned)) return false;
 
             if (folder.Name == cleaned) return true;
@@ -343,13 +345,10 @@ namespace OutlinerSpace
             Dictionary<string, string> parentByFolder;
             Dictionary<Guid, string> parentByBlock;
             BuildParentMaps(out parentByFolder, out parentByBlock);
-
             return !HasAncestorInSet(targetParentId, movingFolderIds, parentByFolder);
         }
 
-        public static List<OutlinerChildRef> FilterEffectiveHierarchyMoves(
-            List<OutlinerChildRef> rawItems,
-            List<BlockBehaviour> allBlocks)
+        public static List<OutlinerChildRef> FilterEffectiveHierarchyMoves(List<OutlinerChildRef> rawItems)
         {
             List<OutlinerChildRef> result = new List<OutlinerChildRef>();
             if (rawItems == null || rawItems.Count == 0) return result;
@@ -382,7 +381,7 @@ namespace OutlinerSpace
                 if (item.IsFolder)
                 {
                     string fid = item.FolderId;
-                    if (string.IsNullOrEmpty(fid) || !movingFolderIds.Contains(fid) || addedFolders.Contains(fid))
+                    if (string.IsNullOrEmpty(fid) || !movingFolderIds.Contains(fid) || !addedFolders.Add(fid))
                     {
                         continue;
                     }
@@ -395,7 +394,6 @@ namespace OutlinerSpace
                         continue;
                     }
 
-                    addedFolders.Add(fid);
                     OutlinerChildRef copy = new OutlinerChildRef();
                     copy.IsFolder = true;
                     copy.FolderId = fid;
@@ -404,7 +402,7 @@ namespace OutlinerSpace
                 else
                 {
                     Guid guid = item.BlockGuid;
-                    if (guid == Guid.Empty || addedBlocks.Contains(guid))
+                    if (guid == Guid.Empty || !addedBlocks.Add(guid))
                     {
                         continue;
                     }
@@ -417,7 +415,6 @@ namespace OutlinerSpace
                         continue;
                     }
 
-                    addedBlocks.Add(guid);
                     OutlinerChildRef copy = new OutlinerChildRef();
                     copy.IsFolder = false;
                     copy.BlockGuid = guid;
@@ -442,7 +439,7 @@ namespace OutlinerSpace
             Guid primaryCoreGuid = FindPrimaryCoreGuid(logicalEntries);
             EnsureHierarchySynced(logicalEntries);
 
-            List<OutlinerChildRef> effectiveMoves = FilterEffectiveHierarchyMoves(rawItems, allBlocks);
+            List<OutlinerChildRef> effectiveMoves = FilterEffectiveHierarchyMoves(rawItems);
             if (effectiveMoves.Count == 0) return false;
 
             HashSet<string> movingFolders = new HashSet<string>();
@@ -485,7 +482,6 @@ namespace OutlinerSpace
                     bool match = item.IsFolder
                         ? movingFolders.Contains(item.FolderId)
                         : movingBlocks.Contains(item.BlockGuid);
-
                     if (!match) continue;
 
                     list.RemoveAt(i);
@@ -515,7 +511,6 @@ namespace OutlinerSpace
 
             // コアブロックをフォルダに入れたまま物理先頭（Index 0）を維持する
             NormalizeCoreAtTreeFront(CurrentData, primaryCoreGuid);
-
             MarkDirty();
             return true;
         }
@@ -526,35 +521,13 @@ namespace OutlinerSpace
             List<List<BlockBehaviour>> logicalEntries = BlockSelectionHelper.BuildLogicalEntries(allBlocks);
             Guid primaryCoreGuid = FindPrimaryCoreGuid(logicalEntries);
 
-            Dictionary<Guid, List<BlockBehaviour>> entryByGuid = new Dictionary<Guid, List<BlockBehaviour>>();
-            Dictionary<Guid, int> placementByGuid = new Dictionary<Guid, int>();
-
-            for (int i = 0; i < logicalEntries.Count; i++)
-            {
-                List<BlockBehaviour> entry = logicalEntries[i];
-                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
-
-                Guid repGuid = entry[0].Guid;
-                if (!entryByGuid.ContainsKey(repGuid))
-                {
-                    entryByGuid.Add(repGuid, entry);
-                    placementByGuid.Add(repGuid, i + 1);
-                }
-            }
+            Dictionary<Guid, List<BlockBehaviour>> entryByGuid;
+            Dictionary<Guid, int> placementByGuid;
+            BuildLogicalEntryMaps(logicalEntries, out entryByGuid, out placementByGuid);
 
             EnsureHierarchySynced(logicalEntries);
 
-            Dictionary<string, OutlinerFolderData> folderMap = new Dictionary<string, OutlinerFolderData>();
-            List<OutlinerFolderData> folders = CurrentData.Folders;
-            for (int i = 0; i < folders.Count; i++)
-            {
-                OutlinerFolderData f = folders[i];
-                if (f != null && !string.IsNullOrEmpty(f.Id) && !folderMap.ContainsKey(f.Id))
-                {
-                    folderMap.Add(f.Id, f);
-                }
-            }
-
+            Dictionary<string, OutlinerFolderData> folderMap = BuildFolderMap(CurrentData.Folders);
             HashSet<string> visitedFolders = new HashSet<string>();
             HashSet<Guid> visitedBlocks = new HashSet<Guid>();
             List<List<BlockBehaviour>> rootSink = new List<List<BlockBehaviour>>();
@@ -581,32 +554,13 @@ namespace OutlinerSpace
             List<List<BlockBehaviour>> result = new List<List<BlockBehaviour>>();
             List<List<BlockBehaviour>> logicalEntries = BlockSelectionHelper.BuildLogicalEntries(allBlocks);
 
-            Dictionary<Guid, List<BlockBehaviour>> entryByGuid = new Dictionary<Guid, List<BlockBehaviour>>();
-            for (int i = 0; i < logicalEntries.Count; i++)
-            {
-                List<BlockBehaviour> entry = logicalEntries[i];
-                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
-
-                Guid repGuid = entry[0].Guid;
-                if (!entryByGuid.ContainsKey(repGuid))
-                {
-                    entryByGuid.Add(repGuid, entry);
-                }
-            }
+            Dictionary<Guid, List<BlockBehaviour>> entryByGuid;
+            Dictionary<Guid, int> unusedPlacement;
+            BuildLogicalEntryMaps(logicalEntries, out entryByGuid, out unusedPlacement);
 
             EnsureHierarchySynced(logicalEntries);
 
-            Dictionary<string, OutlinerFolderData> folderMap = new Dictionary<string, OutlinerFolderData>();
-            List<OutlinerFolderData> folders = CurrentData.Folders;
-            for (int i = 0; i < folders.Count; i++)
-            {
-                OutlinerFolderData f = folders[i];
-                if (f != null && !string.IsNullOrEmpty(f.Id) && !folderMap.ContainsKey(f.Id))
-                {
-                    folderMap.Add(f.Id, f);
-                }
-            }
-
+            Dictionary<string, OutlinerFolderData> folderMap = BuildFolderMap(CurrentData.Folders);
             HashSet<string> visitedFolders = new HashSet<string>();
             HashSet<Guid> visitedBlocks = new HashSet<Guid>();
 
@@ -618,9 +572,8 @@ namespace OutlinerSpace
                 if (entry == null || entry.Count == 0 || entry[0] == null) continue;
 
                 Guid repGuid = entry[0].Guid;
-                if (repGuid != Guid.Empty && visitedBlocks.Contains(repGuid)) continue;
+                if (repGuid != Guid.Empty && !visitedBlocks.Add(repGuid)) continue;
 
-                if (repGuid != Guid.Empty) visitedBlocks.Add(repGuid);
                 result.Add(entry);
             }
 
@@ -648,16 +601,15 @@ namespace OutlinerSpace
 
                 if (item.IsFolder)
                 {
-                    if (string.IsNullOrEmpty(item.FolderId) || visitedFolders.Contains(item.FolderId))
+                    if (string.IsNullOrEmpty(item.FolderId) || !folderMap.ContainsKey(item.FolderId))
                     {
                         continue;
                     }
-                    if (!folderMap.ContainsKey(item.FolderId))
+                    if (!visitedFolders.Add(item.FolderId))
                     {
                         continue;
                     }
 
-                    visitedFolders.Add(item.FolderId);
                     CollectFlattenedEntries(item.FolderId, folderMap, entryByGuid, visitedFolders, visitedBlocks, destination);
                 }
                 else
@@ -879,17 +831,16 @@ namespace OutlinerSpace
             }
 
             List<OutlinerChildRef> rootChildren = CurrentData.GetOrCreateChildren("");
-
             Guid primaryCoreGuid = FindPrimaryCoreGuid(logicalEntries);
+
             for (int i = 0; i < logicalEntries.Count; i++)
             {
                 List<BlockBehaviour> entry = logicalEntries[i];
                 if (entry == null || entry.Count == 0 || entry[0] == null) continue;
 
                 Guid repGuid = entry[0].Guid;
-                if (repGuid == Guid.Empty || registeredBlocks.Contains(repGuid)) continue;
+                if (repGuid == Guid.Empty || !registeredBlocks.Add(repGuid)) continue;
 
-                registeredBlocks.Add(repGuid);
                 OutlinerChildRef blockRef = new OutlinerChildRef();
                 blockRef.IsFolder = false;
                 blockRef.BlockGuid = repGuid;
@@ -909,9 +860,8 @@ namespace OutlinerSpace
             {
                 OutlinerFolderData f = folders[i];
                 if (f == null || string.IsNullOrEmpty(f.Id)) continue;
-                if (referencedFolders.Contains(f.Id)) continue;
+                if (!referencedFolders.Add(f.Id)) continue;
 
-                referencedFolders.Add(f.Id);
                 CurrentData.AddChildFolder("", f.Id);
             }
 
@@ -1011,27 +961,16 @@ namespace OutlinerSpace
 
         private static string GenerateNextFolderName()
         {
+            HashSet<string> existingNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             List<OutlinerFolderData> folders = CurrentData.Folders;
-            int index = 1;
-            while (true)
+            for (int i = 0; i < folders.Count; i++)
             {
-                string candidate = "Folder " + index;
-                bool exists = false;
-                for (int i = 0; i < folders.Count; i++)
+                if (folders[i] != null && !string.IsNullOrEmpty(folders[i].Name))
                 {
-                    OutlinerFolderData f = folders[i];
-                    if (f != null && string.Equals(f.Name, candidate, StringComparison.OrdinalIgnoreCase))
-                    {
-                        exists = true;
-                        break;
-                    }
+                    existingNames.Add(folders[i].Name);
                 }
-                if (!exists)
-                {
-                    return candidate;
-                }
-                index++;
             }
+            return GenerateNextUniqueName("Folder ", existingNames);
         }
 
         // ------------------------------------------------------------------
@@ -1065,42 +1004,15 @@ namespace OutlinerSpace
             group.IsExpanded = true;
             group.IsVirtual = false;
 
-            if (memberGuids != null)
+            List<Guid> uniqueGuids = CollectUniqueValidGuids(memberGuids);
+            for (int i = 0; i < uniqueGuids.Count; i++)
             {
-                for (int i = 0; i < memberGuids.Count; i++)
-                {
-                    Guid g = memberGuids[i];
-                    if (g != Guid.Empty && !group.BlockGuids.Contains(g))
-                    {
-                        group.BlockGuids.Add(g);
-                    }
-                }
+                group.BlockGuids.Add(uniqueGuids[i]);
             }
 
             CurrentData.Groups.Add(group);
             MarkDirty();
             return group;
-        }
-
-        public static bool DeleteGroup(string groupId)
-        {
-            if (string.IsNullOrEmpty(groupId) || groupId == UNGROUPED_GROUP_ID)
-            {
-                return false;
-            }
-
-            List<OutlinerGroupData> groups = CurrentData.Groups;
-            for (int i = 0; i < groups.Count; i++)
-            {
-                OutlinerGroupData g = groups[i];
-                if (g != null && !g.IsVirtual && g.Id == groupId)
-                {
-                    groups.RemoveAt(i);
-                    MarkDirty();
-                    return true;
-                }
-            }
-            return false;
         }
 
         public static int DeleteGroups(List<string> groupIds)
@@ -1143,9 +1055,7 @@ namespace OutlinerSpace
             OutlinerGroupData group = FindUserGroupById(groupId);
             if (group == null) return false;
 
-            string cleaned = (newName != null)
-                ? newName.Replace("\r", "").Replace("\n", "").Trim()
-                : "";
+            string cleaned = SanitizeDisplayName(newName);
             if (string.IsNullOrEmpty(cleaned)) return false;
 
             if (group.Name == cleaned) return true;
@@ -1219,17 +1129,7 @@ namespace OutlinerSpace
             bool insertAfter,
             bool expandTarget)
         {
-            if (blockGuidsToMove == null || blockGuidsToMove.Count == 0) return false;
-
-            List<Guid> uniqueMoves = new List<Guid>();
-            for (int i = 0; i < blockGuidsToMove.Count; i++)
-            {
-                Guid g = blockGuidsToMove[i];
-                if (g != Guid.Empty && !uniqueMoves.Contains(g))
-                {
-                    uniqueMoves.Add(g);
-                }
-            }
+            List<Guid> uniqueMoves = CollectUniqueValidGuids(blockGuidsToMove);
             if (uniqueMoves.Count == 0) return false;
 
             HashSet<Guid> moveSet = new HashSet<Guid>(uniqueMoves);
@@ -1318,21 +1218,9 @@ namespace OutlinerSpace
             List<ResolvedGroupEntry> result = new List<ResolvedGroupEntry>();
             List<List<BlockBehaviour>> logicalEntries = BlockSelectionHelper.BuildLogicalEntries(allBlocks);
 
-            Dictionary<Guid, List<BlockBehaviour>> entryByGuid = new Dictionary<Guid, List<BlockBehaviour>>();
-            Dictionary<Guid, int> placementByGuid = new Dictionary<Guid, int>();
-
-            for (int i = 0; i < logicalEntries.Count; i++)
-            {
-                List<BlockBehaviour> entry = logicalEntries[i];
-                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
-
-                Guid repGuid = entry[0].Guid;
-                if (!entryByGuid.ContainsKey(repGuid))
-                {
-                    entryByGuid.Add(repGuid, entry);
-                    placementByGuid.Add(repGuid, i + 1);
-                }
-            }
+            Dictionary<Guid, List<BlockBehaviour>> entryByGuid;
+            Dictionary<Guid, int> placementByGuid;
+            BuildLogicalEntryMaps(logicalEntries, out entryByGuid, out placementByGuid);
 
             HashSet<Guid> assignedGuids = new HashSet<Guid>();
             List<OutlinerGroupData> userGroups = CurrentData.Groups;
@@ -1349,12 +1237,11 @@ namespace OutlinerSpace
                 for (int j = 0; j < g.BlockGuids.Count; j++)
                 {
                     Guid blockGuid = g.BlockGuids[j];
-                    if (seenInGroup.Contains(blockGuid)) continue;
+                    if (!seenInGroup.Add(blockGuid)) continue;
 
                     List<BlockBehaviour> entry;
                     if (!entryByGuid.TryGetValue(blockGuid, out entry)) continue;
 
-                    seenInGroup.Add(blockGuid);
                     assignedGuids.Add(blockGuid);
                     resolved.MemberEntries.Add(entry);
                     resolved.PlacementIndices.Add(placementByGuid[blockGuid]);
@@ -1388,27 +1275,16 @@ namespace OutlinerSpace
 
         private static string GenerateNextGroupName()
         {
+            HashSet<string> existingNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             List<OutlinerGroupData> groups = CurrentData.Groups;
-            int index = 1;
-            while (true)
+            for (int i = 0; i < groups.Count; i++)
             {
-                string candidate = "Group " + index;
-                bool exists = false;
-                for (int i = 0; i < groups.Count; i++)
+                if (groups[i] != null && !string.IsNullOrEmpty(groups[i].Name))
                 {
-                    OutlinerGroupData g = groups[i];
-                    if (g != null && string.Equals(g.Name, candidate, StringComparison.OrdinalIgnoreCase))
-                    {
-                        exists = true;
-                        break;
-                    }
+                    existingNames.Add(groups[i].Name);
                 }
-                if (!exists)
-                {
-                    return candidate;
-                }
-                index++;
             }
+            return GenerateNextUniqueName("Group ", existingNames);
         }
 
         private static OutlinerGroupData CreateUngroupedGroup()
@@ -1419,6 +1295,85 @@ namespace OutlinerSpace
             g.IsExpanded = true;
             g.IsVirtual = true;
             return g;
+        }
+
+        // ------------------------------------------------------------------
+        // 共通ヘルパー
+        // ------------------------------------------------------------------
+
+        private static void BuildLogicalEntryMaps(
+            List<List<BlockBehaviour>> logicalEntries,
+            out Dictionary<Guid, List<BlockBehaviour>> entryByGuid,
+            out Dictionary<Guid, int> placementByGuid)
+        {
+            entryByGuid = new Dictionary<Guid, List<BlockBehaviour>>();
+            placementByGuid = new Dictionary<Guid, int>();
+
+            for (int i = 0; i < logicalEntries.Count; i++)
+            {
+                List<BlockBehaviour> entry = logicalEntries[i];
+                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
+
+                Guid repGuid = entry[0].Guid;
+                if (!entryByGuid.ContainsKey(repGuid))
+                {
+                    entryByGuid.Add(repGuid, entry);
+                    placementByGuid.Add(repGuid, i + 1);
+                }
+            }
+        }
+
+        private static Dictionary<string, OutlinerFolderData> BuildFolderMap(List<OutlinerFolderData> folders)
+        {
+            Dictionary<string, OutlinerFolderData> map = new Dictionary<string, OutlinerFolderData>();
+            if (folders == null) return map;
+
+            for (int i = 0; i < folders.Count; i++)
+            {
+                OutlinerFolderData f = folders[i];
+                if (f != null && !string.IsNullOrEmpty(f.Id) && !map.ContainsKey(f.Id))
+                {
+                    map.Add(f.Id, f);
+                }
+            }
+            return map;
+        }
+
+        private static List<Guid> CollectUniqueValidGuids(List<Guid> source)
+        {
+            List<Guid> result = new List<Guid>();
+            if (source == null || source.Count == 0) return result;
+
+            HashSet<Guid> seen = new HashSet<Guid>();
+            for (int i = 0; i < source.Count; i++)
+            {
+                Guid g = source[i];
+                if (g != Guid.Empty && seen.Add(g))
+                {
+                    result.Add(g);
+                }
+            }
+            return result;
+        }
+
+        private static string SanitizeDisplayName(string rawName)
+        {
+            if (rawName == null) return "";
+            return rawName.Replace("\r", "").Replace("\n", "").Trim();
+        }
+
+        private static string GenerateNextUniqueName(string prefix, HashSet<string> existingNames)
+        {
+            int index = 1;
+            while (true)
+            {
+                string candidate = prefix + index;
+                if (!existingNames.Contains(candidate))
+                {
+                    return candidate;
+                }
+                index++;
+            }
         }
     }
 }

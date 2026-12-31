@@ -224,7 +224,7 @@ namespace OutlinerSpace
             List<List<BlockBehaviour>> entries = new List<List<BlockBehaviour>>();
             if (allBlocks == null) return entries;
 
-            List<BlockBehaviour> surfaceOwnedParts = new List<BlockBehaviour>();
+            HashSet<BlockBehaviour> surfaceOwnedParts = new HashSet<BlockBehaviour>();
             HashSet<Guid> seenGuids = new HashSet<Guid>();
 
             for (int i = 0; i < allBlocks.Count; i++)
@@ -302,6 +302,33 @@ namespace OutlinerSpace
             }
         }
 
+        public static void CollectSurfaceParts(BuildSurface surface, HashSet<BlockBehaviour> destination)
+        {
+            if (surface == null || destination == null) return;
+
+            if (surface.nodes != null)
+            {
+                foreach (BlockBehaviour node in surface.nodes)
+                {
+                    if (node != null)
+                    {
+                        destination.Add(node);
+                    }
+                }
+            }
+
+            if (surface.edges != null)
+            {
+                foreach (BlockBehaviour edge in surface.edges)
+                {
+                    if (edge != null)
+                    {
+                        destination.Add(edge);
+                    }
+                }
+            }
+        }
+
         public static List<BlockBehaviour> GetCurrentSelection()
         {
             if (AdvancedBlockEditor.Instance == null || AdvancedBlockEditor.Instance.selectionController == null)
@@ -330,14 +357,25 @@ namespace OutlinerSpace
 
         public static List<Guid> GetSelectedLogicalRepGuids()
         {
+            Machine machine = Machine.Active();
+            if (machine == null || machine.BuildingBlocks == null)
+            {
+                return new List<Guid>();
+            }
+            return GetSelectedLogicalRepGuids(machine.BuildingBlocks);
+        }
+
+        public static List<Guid> GetSelectedLogicalRepGuids(List<BlockBehaviour> allBlocks)
+        {
             List<Guid> result = new List<Guid>();
+            if (allBlocks == null || allBlocks.Count == 0) return result;
+
             HashSet<BlockBehaviour> selectedSet = BuildSelectedSet();
             if (selectedSet.Count == 0) return result;
 
-            Machine machine = Machine.Active();
-            if (machine == null || machine.BuildingBlocks == null) return result;
+            HashSet<Guid> addedGuids = new HashSet<Guid>();
+            List<List<BlockBehaviour>> entries = BuildLogicalEntries(allBlocks);
 
-            List<List<BlockBehaviour>> entries = BuildLogicalEntries(machine.BuildingBlocks);
             for (int i = 0; i < entries.Count; i++)
             {
                 List<BlockBehaviour> entry = entries[i];
@@ -356,7 +394,7 @@ namespace OutlinerSpace
                 if (hit)
                 {
                     Guid repGuid = entry[0].Guid;
-                    if (repGuid != Guid.Empty && !result.Contains(repGuid))
+                    if (repGuid != Guid.Empty && addedGuids.Add(repGuid))
                     {
                         result.Add(repGuid);
                     }
@@ -440,15 +478,16 @@ namespace OutlinerSpace
             }
 
             List<ISelectable> entities = new List<ISelectable>();
-            if (targets != null)
+            if (targets != null && targets.Count > 0)
             {
+                HashSet<ISelectable> seen = new HashSet<ISelectable>();
                 for (int i = 0; i < targets.Count; i++)
                 {
                     BlockBehaviour bb = targets[i];
                     if (bb == null || BlockVisibilityHelper.IsHidden(bb)) continue;
 
                     ISelectable selectable = bb as ISelectable;
-                    if (selectable != null && !entities.Contains(selectable))
+                    if (selectable != null && seen.Add(selectable))
                     {
                         entities.Add(selectable);
                     }
@@ -471,7 +510,6 @@ namespace OutlinerSpace
 
             CaptureCurrentSelectionInto(lastObservedSelection);
             selectionVersion++;
-
             return (sc.MachineSelection != null) ? sc.MachineSelection.Count : 0;
         }
 

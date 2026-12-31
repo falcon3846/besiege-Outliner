@@ -17,6 +17,12 @@ namespace OutlinerSpace
             public bool WasHidden;
         }
 
+        private struct SurfaceIndexRange
+        {
+            public int MinIndex;
+            public int MaxIndex;
+        }
+
         /// <summary>
         /// 階層ツリーの並び順に合わせて、マシン本体の BuildingBlocks 設置順を差分組み替えする
         /// </summary>
@@ -31,7 +37,7 @@ namespace OutlinerSpace
             List<BlockBehaviour> rawCurrent = machine.BuildingBlocks;
             if (rawCurrent.Count <= 1) return false;
 
-            List<BlockBehaviour> currentBlocks = new List<BlockBehaviour>();
+            List<BlockBehaviour> currentBlocks = new List<BlockBehaviour>(rawCurrent.Count);
             Dictionary<BlockBehaviour, int> currentIndexMap = new Dictionary<BlockBehaviour, int>();
             for (int i = 0; i < rawCurrent.Count; i++)
             {
@@ -53,7 +59,7 @@ namespace OutlinerSpace
             // 共有ノード／辺を持つサーフェスが分断されないよう開始位置を調整
             firstDiff = ExpandFirstDiffForSharedSurfaces(desiredBlocks, firstDiff);
 
-            List<BlockSnapshot> snapshots = new List<BlockSnapshot>();
+            List<BlockSnapshot> snapshots = new List<BlockSnapshot>(desiredBlocks.Count - firstDiff);
             HashSet<Guid> hiddenGuids = new HashSet<Guid>();
 
             for (int i = firstDiff; i < desiredBlocks.Count; i++)
@@ -107,7 +113,7 @@ namespace OutlinerSpace
             RemoveSnapshotsByBlockId(machine, snapshots, 71);
             RemoveOtherSnapshots(machine, snapshots);
 
-            List<BlockBehaviour> recreatedBlocks = new List<BlockBehaviour>();
+            int recreatedCount = 0;
             List<BlockBehaviour> recreatedToHide = new List<BlockBehaviour>();
             bool hasSurfaceParts = false;
 
@@ -159,7 +165,7 @@ namespace OutlinerSpace
                         }
                     }
 
-                    recreatedBlocks.Add(recreated);
+                    recreatedCount++;
                     if (snap.WasHidden || (recreated.Guid != Guid.Empty && hiddenGuids.Contains(recreated.Guid)))
                     {
                         recreatedToHide.Add(recreated);
@@ -185,7 +191,7 @@ namespace OutlinerSpace
 
             RestoreSelectionByGuids(machine, prevSelectedGuids);
 
-            return recreatedBlocks.Count > 0;
+            return recreatedCount > 0;
         }
 
         private static int ExpandFirstDiffForSharedSurfaces(List<BlockBehaviour> desiredBlocks, int firstDiff)
@@ -201,51 +207,48 @@ namespace OutlinerSpace
                 }
             }
 
+            // 各サーフェスの構成パーツが占めるインデックス範囲 [MinIndex, MaxIndex] を事前計算
+            List<SurfaceIndexRange> surfaceRanges = new List<SurfaceIndexRange>();
+            HashSet<BlockBehaviour> tempParts = new HashSet<BlockBehaviour>();
+
+            for (int i = 0; i < desiredBlocks.Count; i++)
+            {
+                BuildSurface surface = desiredBlocks[i] as BuildSurface;
+                if (surface == null) continue;
+
+                tempParts.Clear();
+                BlockSelectionHelper.CollectSurfaceParts(surface, tempParts);
+
+                int minIdx = i;
+                int maxIdx = i;
+                foreach (BlockBehaviour p in tempParts)
+                {
+                    int idx;
+                    if (desiredIndex.TryGetValue(p, out idx))
+                    {
+                        if (idx < minIdx) minIdx = idx;
+                        if (idx > maxIdx) maxIdx = idx;
+                    }
+                }
+
+                SurfaceIndexRange range = new SurfaceIndexRange();
+                range.MinIndex = minIdx;
+                range.MaxIndex = maxIdx;
+                surfaceRanges.Add(range);
+            }
+
+            if (surfaceRanges.Count == 0) return firstDiff;
+
             bool expanded = true;
             while (expanded && firstDiff > 1)
             {
                 expanded = false;
-
-                HashSet<BlockBehaviour> movingSet = new HashSet<BlockBehaviour>();
-                for (int i = firstDiff; i < desiredBlocks.Count; i++)
+                for (int i = 0; i < surfaceRanges.Count; i++)
                 {
-                    if (desiredBlocks[i] != null)
+                    SurfaceIndexRange range = surfaceRanges[i];
+                    if (range.MaxIndex >= firstDiff && range.MinIndex < firstDiff)
                     {
-                        movingSet.Add(desiredBlocks[i]);
-                    }
-                }
-
-                for (int i = 0; i < desiredBlocks.Count; i++)
-                {
-                    BuildSurface surface = desiredBlocks[i] as BuildSurface;
-                    if (surface == null) continue;
-
-                    List<BlockBehaviour> parts = new List<BlockBehaviour>();
-                    parts.Add(surface);
-                    BlockSelectionHelper.CollectSurfaceParts(surface, parts);
-
-                    bool touchesMoving = false;
-                    int minPartIndex = i;
-                    for (int j = 0; j < parts.Count; j++)
-                    {
-                        BlockBehaviour p = parts[j];
-                        if (p == null) continue;
-
-                        if (movingSet.Contains(p))
-                        {
-                            touchesMoving = true;
-                        }
-
-                        int idx;
-                        if (desiredIndex.TryGetValue(p, out idx) && idx < minPartIndex)
-                        {
-                            minPartIndex = idx;
-                        }
-                    }
-
-                    if (touchesMoving && minPartIndex < firstDiff)
-                    {
-                        firstDiff = (minPartIndex < 1) ? 1 : minPartIndex;
+                        firstDiff = (range.MinIndex < 1) ? 1 : range.MinIndex;
                         expanded = true;
                     }
                 }
@@ -259,7 +262,7 @@ namespace OutlinerSpace
             Dictionary<BlockBehaviour, int> currentIndexMap)
         {
             List<List<BlockBehaviour>> flatEntries = OutlinerState.BuildFlattenedHierarchyEntries(currentBlocks);
-            List<BlockBehaviour> desired = new List<BlockBehaviour>();
+            List<BlockBehaviour> desired = new List<BlockBehaviour>(currentBlocks.Count);
             HashSet<BlockBehaviour> added = new HashSet<BlockBehaviour>();
 
             for (int i = 0; i < flatEntries.Count; i++)
@@ -301,9 +304,8 @@ namespace OutlinerSpace
                     AppendUnique(edges, desired, added);
                     AppendUnique(others, desired, added);
 
-                    if (!added.Contains(surface))
+                    if (added.Add(surface))
                     {
-                        added.Add(surface);
                         desired.Add(surface);
                     }
                 }
@@ -316,9 +318,8 @@ namespace OutlinerSpace
             for (int i = 0; i < currentBlocks.Count; i++)
             {
                 BlockBehaviour bb = currentBlocks[i];
-                if (bb != null && !added.Contains(bb))
+                if (bb != null && added.Add(bb))
                 {
-                    added.Add(bb);
                     desired.Add(bb);
                 }
             }
@@ -375,9 +376,8 @@ namespace OutlinerSpace
             for (int i = 0; i < source.Count; i++)
             {
                 BlockBehaviour bb = source[i];
-                if (bb != null && !added.Contains(bb))
+                if (bb != null && added.Add(bb))
                 {
-                    added.Add(bb);
                     destination.Add(bb);
                 }
             }
@@ -433,15 +433,16 @@ namespace OutlinerSpace
         {
             List<Guid> guids = new List<Guid>();
             List<BlockBehaviour> current = BlockSelectionHelper.GetCurrentSelection();
-            if (current == null) return guids;
+            if (current == null || current.Count == 0) return guids;
 
+            HashSet<Guid> seen = new HashSet<Guid>();
             for (int i = 0; i < current.Count; i++)
             {
                 BlockBehaviour bb = current[i];
                 if (bb == null || bb.Guid == Guid.Empty) continue;
                 if (BlockVisibilityHelper.IsHidden(bb)) continue;
 
-                if (!guids.Contains(bb.Guid))
+                if (seen.Add(bb.Guid))
                 {
                     guids.Add(bb.Guid);
                 }

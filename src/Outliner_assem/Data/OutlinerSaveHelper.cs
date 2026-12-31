@@ -28,7 +28,6 @@ namespace OutlinerSpace
         private class SortableChildEntry
         {
             public int MinBsgIndex;
-            public int OriginalIndex;
             public OutlinerChildRef Child;
         }
 
@@ -49,7 +48,6 @@ namespace OutlinerSpace
         /// </summary>
         public static void ScheduleSceneAutoRestore()
         {
-            // 明示的な OnMachineLoaded 予約がある場合はそちらを優先する
             if (pendingAutoLoad && pendingPreferDisk) return;
 
             pendingAutoLoad = true;
@@ -84,6 +82,14 @@ namespace OutlinerSpace
             Machine machine = Machine.Active();
             if (machine == null || machine.BuildingBlocks == null) return;
 
+            Tick(machine, machine.BuildingBlocks);
+        }
+
+        public static void Tick(Machine machine, List<BlockBehaviour> blocks)
+        {
+            if (StatMaster.levelSimulating || !Mod.CanUseMod()) return;
+            if (machine == null || blocks == null) return;
+
             if (pendingAutoLoad)
             {
                 if (pendingDelayFrames > 0)
@@ -93,7 +99,7 @@ namespace OutlinerSpace
                 }
 
                 // シーン入場直後でまだ機体ブロックが生成途中の場合は少し待つ
-                if (machine.BuildingBlocks.Count == 0 && pendingWaitBlockFrames < MAX_WAIT_FOR_BLOCKS_FRAMES)
+                if (blocks.Count == 0 && pendingWaitBlockFrames < MAX_WAIT_FOR_BLOCKS_FRAMES)
                 {
                     pendingWaitBlockFrames++;
                     return;
@@ -106,16 +112,16 @@ namespace OutlinerSpace
                 pendingMachineName = null;
                 pendingWaitBlockFrames = 0;
 
-                RestoreForActiveMachine(targetName, preferDisk);
+                RestoreForActiveMachine(machine, blocks, targetName, preferDisk);
                 return;
             }
 
-            Guid currentCoreGuid = FindPrimaryCoreGuid(machine.BuildingBlocks);
+            Guid currentCoreGuid = OutlinerState.FindPrimaryCoreGuid(blocks);
             if (lastObservedCoreGuid == Guid.Empty)
             {
                 if (currentCoreGuid != Guid.Empty)
                 {
-                    RestoreForActiveMachine(null, false);
+                    RestoreForActiveMachine(machine, blocks, null, false);
                 }
                 return;
             }
@@ -123,7 +129,7 @@ namespace OutlinerSpace
             if (currentCoreGuid != lastObservedCoreGuid)
             {
                 // 全消去（ゴミ箱）や OnMachineLoaded を経由しない機体切替に対応
-                RestoreForActiveMachine(null, false);
+                RestoreForActiveMachine(machine, blocks, null, false);
                 return;
             }
 
@@ -148,7 +154,8 @@ namespace OutlinerSpace
             Machine machine = Machine.Active();
             if (machine == null || machine.BuildingBlocks == null) return;
 
-            Guid coreGuid = FindPrimaryCoreGuid(machine.BuildingBlocks);
+            List<BlockBehaviour> blocks = machine.BuildingBlocks;
+            Guid coreGuid = OutlinerState.FindPrimaryCoreGuid(blocks);
             if (coreGuid == Guid.Empty)
             {
                 ModConsole.Log("Outliner : コアブロックが存在しないため .outliner.txt の保存をスキップしました。");
@@ -161,7 +168,7 @@ namespace OutlinerSpace
 
             lastObservedCoreGuid = coreGuid;
 
-            OutlinerMachineData saveData = BuildCleanDataForSave(OutlinerState.CurrentData, machine, targetName, coreGuid);
+            OutlinerMachineData saveData = BuildCleanDataForSave(OutlinerState.CurrentData, blocks, targetName, coreGuid);
             string fileName = BuildFileName(targetName, coreGuid);
 
             try
@@ -186,26 +193,22 @@ namespace OutlinerSpace
             }
         }
 
-        public static void LoadForActiveMachine(string overrideMachineName)
+        private static void RestoreForActiveMachine(
+            Machine machine,
+            List<BlockBehaviour> blocks,
+            string overrideMachineName,
+            bool preferDisk)
         {
-            RestoreForActiveMachine(overrideMachineName, true);
-        }
-
-        private static void RestoreForActiveMachine(string overrideMachineName, bool preferDisk)
-        {
-            Machine machine = Machine.Active();
-            if (machine == null || machine.BuildingBlocks == null) return;
+            if (machine == null || blocks == null) return;
 
             string targetName = !string.IsNullOrEmpty(overrideMachineName)
                 ? overrideMachineName
                 : (!string.IsNullOrEmpty(machine.Name) ? machine.Name : "Untitled");
 
-            Guid coreGuid = FindPrimaryCoreGuid(machine.BuildingBlocks);
+            Guid coreGuid = OutlinerState.FindPrimaryCoreGuid(blocks);
             lastObservedCoreGuid = coreGuid;
 
-            BlockVisibilityHelper.ClearHiddenRecords();
-            RenameWindowController.Close();
-            BlockSelectionHelper.ClearAllState();
+            ClearTransientEditState();
 
             if (coreGuid == Guid.Empty)
             {
@@ -217,11 +220,9 @@ namespace OutlinerSpace
             OutlinerMachineData existing = OutlinerState.CurrentData;
             if (!preferDisk && existing != null && existing.CoreGuid == coreGuid && HasUserStructure(existing))
             {
-                OutlinerMachineData carried = ReconcileWithMachine(existing, machine, targetName, coreGuid);
+                OutlinerMachineData carried = ReconcileWithMachine(existing, blocks, targetName, coreGuid);
                 OutlinerState.SetCurrentData(carried);
-                ListController.RequestRebuild();
-                GroupListController.RequestRebuild();
-                GroupActionController.ForceRefreshButtonLabel();
+                NotifyAllUIAfterDataChange();
                 return;
             }
 
@@ -241,11 +242,9 @@ namespace OutlinerSpace
                 return;
             }
 
-            OutlinerMachineData reconciled = ReconcileWithMachine(loaded, machine, targetName, coreGuid);
+            OutlinerMachineData reconciled = ReconcileWithMachine(loaded, blocks, targetName, coreGuid);
             OutlinerState.SetCurrentData(reconciled);
-            ListController.RequestRebuild();
-            GroupListController.RequestRebuild();
-            GroupActionController.ForceRefreshButtonLabel();
+            NotifyAllUIAfterDataChange();
 
             ModConsole.Log(
                 "Outliner : [読込] " + matchedFileName +
@@ -283,7 +282,7 @@ namespace OutlinerSpace
             {
             }
 
-            // 2. シーン自動復元等でマシン名が異なる場合、_<CoreGuid>.outliner.txt 末尾一致で検索
+            // 2. シーン自動復元等でマシン名が異なる場合、*_<CoreGuid>.outliner.txt 末尾一致で検索
             string suffix = "_" + coreGuid.ToString("N") + FILE_EXTENSION;
             string[] files = null;
             try
@@ -335,139 +334,114 @@ namespace OutlinerSpace
 
         private static void ResetToFreshState(string machineName, Guid coreGuid)
         {
-            BlockVisibilityHelper.ClearHiddenRecords();
-            RenameWindowController.Close();
-            BlockSelectionHelper.ClearAllState();
+            ClearTransientEditState();
 
             OutlinerMachineData fresh = new OutlinerMachineData();
             fresh.MachineName = (machineName != null) ? machineName : "";
             fresh.CoreGuid = coreGuid;
             OutlinerState.SetCurrentData(fresh);
 
+            NotifyAllUIAfterDataChange();
+        }
+
+        private static void ClearTransientEditState()
+        {
+            BlockVisibilityHelper.ClearHiddenRecords();
+            RenameWindowController.Close();
+            BlockSelectionHelper.ClearAllState();
+        }
+
+        private static void NotifyAllUIAfterDataChange()
+        {
             ListController.RequestRebuild();
             GroupListController.RequestRebuild();
+            SortListController.RequestRebuild();
             GroupActionController.ForceRefreshButtonLabel();
+            UIController.ForceRefreshExpandAllButton();
         }
 
         // ------------------------------------------------------------------
-        // 保存前クリーンアップ
+        // 保存前クリーンアップ ＆ ロード時リコンサイル（共通健全化ベース）
         // ------------------------------------------------------------------
 
         private static OutlinerMachineData BuildCleanDataForSave(
             OutlinerMachineData source,
-            Machine machine,
+            List<BlockBehaviour> blocks,
             string machineName,
             Guid coreGuid)
         {
-            OutlinerMachineData copy = new OutlinerMachineData();
-            copy.Version = (source != null) ? source.Version : 1;
-            copy.MachineName = machineName;
-            copy.CoreGuid = coreGuid;
-
-            if (source == null) return copy;
-
-            List<List<BlockBehaviour>> logicalEntries = BlockSelectionHelper.BuildLogicalEntries(machine.BuildingBlocks);
-            HashSet<Guid> activeRepGuids = new HashSet<Guid>();
-            for (int i = 0; i < logicalEntries.Count; i++)
+            if (source == null)
             {
-                List<BlockBehaviour> entry = logicalEntries[i];
-                if (entry != null && entry.Count > 0 && entry[0] != null && entry[0].Guid != Guid.Empty)
-                {
-                    activeRepGuids.Add(entry[0].Guid);
-                }
+                OutlinerMachineData empty = new OutlinerMachineData();
+                empty.MachineName = machineName;
+                empty.CoreGuid = coreGuid;
+                return empty;
             }
 
-            Dictionary<string, OutlinerFolderData> folderMap = new Dictionary<string, OutlinerFolderData>();
-            for (int i = 0; i < source.Folders.Count; i++)
-            {
-                OutlinerFolderData f = source.Folders[i];
-                if (f == null || string.IsNullOrEmpty(f.Id) || folderMap.ContainsKey(f.Id)) continue;
+            List<List<BlockBehaviour>> logicalEntries = BlockSelectionHelper.BuildLogicalEntries(blocks);
+            Dictionary<Guid, int> unusedBsgIndex;
+            HashSet<Guid> activeRepGuids;
+            BuildActiveLogicalMaps(logicalEntries, out unusedBsgIndex, out activeRepGuids);
 
-                OutlinerFolderData fc = new OutlinerFolderData();
-                fc.Id = f.Id;
-                fc.Name = f.Name;
-                fc.IsExpanded = f.IsExpanded;
-                copy.Folders.Add(fc);
-                folderMap.Add(fc.Id, fc);
-            }
-
-            HashSet<string> visitedFolders = new HashSet<string>();
-            HashSet<Guid> visitedBlocks = new HashSet<Guid>();
-            CopySanitizedSubtree(source, copy, "", folderMap, activeRepGuids, visitedFolders, visitedBlocks);
-
-            for (int i = 0; i < copy.Folders.Count; i++)
-            {
-                OutlinerFolderData f = copy.Folders[i];
-                if (visitedFolders.Contains(f.Id)) continue;
-
-                visitedFolders.Add(f.Id);
-                copy.AddChildFolder("", f.Id);
-                CopySanitizedSubtree(source, copy, f.Id, folderMap, activeRepGuids, visitedFolders, visitedBlocks);
-            }
-
-            List<OutlinerChildRef> rootList = copy.GetOrCreateChildren("");
-            for (int i = 0; i < logicalEntries.Count; i++)
-            {
-                List<BlockBehaviour> entry = logicalEntries[i];
-                if (entry == null || entry.Count == 0 || entry[0] == null) continue;
-
-                Guid repGuid = entry[0].Guid;
-                if (repGuid == Guid.Empty || visitedBlocks.Contains(repGuid)) continue;
-
-                visitedBlocks.Add(repGuid);
-                OutlinerChildRef bRef = new OutlinerChildRef();
-                bRef.IsFolder = false;
-                bRef.BlockGuid = repGuid;
-                if (repGuid == coreGuid)
-                {
-                    rootList.Insert(0, bRef);
-                }
-                else
-                {
-                    rootList.Add(bRef);
-                }
-            }
-
-            OutlinerState.NormalizeCoreAtTreeFront(copy, coreGuid);
-
-            for (int i = 0; i < source.Groups.Count; i++)
-            {
-                OutlinerGroupData g = source.Groups[i];
-                if (g == null || g.IsVirtual || string.IsNullOrEmpty(g.Id)) continue;
-
-                OutlinerGroupData gc = new OutlinerGroupData();
-                gc.Id = g.Id;
-                gc.Name = g.Name;
-                gc.IsExpanded = g.IsExpanded;
-                gc.IsVirtual = false;
-
-                for (int j = 0; j < g.BlockGuids.Count; j++)
-                {
-                    Guid bg = g.BlockGuids[j];
-                    if (activeRepGuids.Contains(bg) && !gc.BlockGuids.Contains(bg))
-                    {
-                        gc.BlockGuids.Add(bg);
-                    }
-                }
-                copy.Groups.Add(gc);
-            }
-
-            return copy;
+            OutlinerMachineData clean = BuildSanitizedData(
+                source,
+                logicalEntries,
+                activeRepGuids,
+                machineName,
+                coreGuid
+            );
+            OutlinerState.NormalizeCoreAtTreeFront(clean, coreGuid);
+            return clean;
         }
-
-        // ------------------------------------------------------------------
-        // ロード時リコンサイル（8 ステップ＋トップダウン最小破壊）
-        // ------------------------------------------------------------------
 
         private static OutlinerMachineData ReconcileWithMachine(
             OutlinerMachineData loaded,
-            Machine machine,
+            List<BlockBehaviour> blocks,
             string machineName,
             Guid coreGuid)
         {
-            List<List<BlockBehaviour>> logicalEntries = BlockSelectionHelper.BuildLogicalEntries(machine.BuildingBlocks);
-            Dictionary<Guid, int> bsgIndexByGuid = new Dictionary<Guid, int>();
-            HashSet<Guid> activeRepGuids = new HashSet<Guid>();
+            List<List<BlockBehaviour>> logicalEntries = BlockSelectionHelper.BuildLogicalEntries(blocks);
+            Dictionary<Guid, int> bsgIndexByGuid;
+            HashSet<Guid> activeRepGuids;
+            BuildActiveLogicalMaps(logicalEntries, out bsgIndexByGuid, out activeRepGuids);
+
+            // 記録ブロックが 1 件以上あるのに一致 0 件なら別機体とみなして破棄
+            int recordedBlocks;
+            int matchedBlocks;
+            CountRecordedMatches(loaded, activeRepGuids, out recordedBlocks, out matchedBlocks);
+            if (recordedBlocks > 0 && matchedBlocks == 0)
+            {
+                ModConsole.Log("Outliner : 一致するブロック Guid が 0 件のため、別機体として初期化します。");
+                OutlinerMachineData fallback = new OutlinerMachineData();
+                fallback.MachineName = machineName;
+                fallback.CoreGuid = coreGuid;
+                return fallback;
+            }
+
+            OutlinerMachineData clean = BuildSanitizedData(
+                loaded,
+                logicalEntries,
+                activeRepGuids,
+                machineName,
+                coreGuid
+            );
+
+            // トップダウン最小破壊で飛び地・交差を解消し、.bsg 順へ安定ソート
+            OutlinerState.NormalizeCoreAtTreeFront(clean, coreGuid);
+            ResolveDiscontinuitiesTopDown(clean, "", bsgIndexByGuid, 0);
+            SortAllChildrenByBsgOrder(clean, bsgIndexByGuid, coreGuid);
+            OutlinerState.NormalizeCoreAtTreeFront(clean, coreGuid);
+
+            return clean;
+        }
+
+        private static void BuildActiveLogicalMaps(
+            List<List<BlockBehaviour>> logicalEntries,
+            out Dictionary<Guid, int> bsgIndexByGuid,
+            out HashSet<Guid> activeRepGuids)
+        {
+            bsgIndexByGuid = new Dictionary<Guid, int>();
+            activeRepGuids = new HashSet<Guid>();
 
             for (int i = 0; i < logicalEntries.Count; i++)
             {
@@ -481,28 +455,26 @@ namespace OutlinerSpace
                     activeRepGuids.Add(repGuid);
                 }
             }
+        }
 
-            int recordedBlocks = 0;
-            int matchedBlocks = 0;
-            CountRecordedMatches(loaded, activeRepGuids, out recordedBlocks, out matchedBlocks);
-            if (recordedBlocks > 0 && matchedBlocks == 0)
-            {
-                ModConsole.Log("Outliner : 一致するブロック Guid が 0 件のため、別機体として初期化します。");
-                OutlinerMachineData fallback = new OutlinerMachineData();
-                fallback.MachineName = machineName;
-                fallback.CoreGuid = coreGuid;
-                return fallback;
-            }
-
+        private static OutlinerMachineData BuildSanitizedData(
+            OutlinerMachineData source,
+            List<List<BlockBehaviour>> logicalEntries,
+            HashSet<Guid> activeRepGuids,
+            string machineName,
+            Guid coreGuid)
+        {
             OutlinerMachineData clean = new OutlinerMachineData();
-            clean.Version = loaded.Version;
+            clean.Version = (source != null) ? source.Version : 1;
             clean.MachineName = machineName;
             clean.CoreGuid = coreGuid;
 
+            if (source == null) return clean;
+
             Dictionary<string, OutlinerFolderData> folderMap = new Dictionary<string, OutlinerFolderData>();
-            for (int i = 0; i < loaded.Folders.Count; i++)
+            for (int i = 0; i < source.Folders.Count; i++)
             {
-                OutlinerFolderData f = loaded.Folders[i];
+                OutlinerFolderData f = source.Folders[i];
                 if (f == null || string.IsNullOrEmpty(f.Id) || folderMap.ContainsKey(f.Id)) continue;
 
                 OutlinerFolderData fc = new OutlinerFolderData();
@@ -515,38 +487,53 @@ namespace OutlinerSpace
 
             HashSet<string> visitedFolders = new HashSet<string>();
             HashSet<Guid> visitedBlocks = new HashSet<Guid>();
-            CopySanitizedSubtree(loaded, clean, "", folderMap, activeRepGuids, visitedFolders, visitedBlocks);
+            CopySanitizedSubtree(source, clean, "", folderMap, activeRepGuids, visitedFolders, visitedBlocks);
 
+            // 孤立フォルダをルート末尾へ接続
             for (int i = 0; i < clean.Folders.Count; i++)
             {
                 OutlinerFolderData f = clean.Folders[i];
-                if (visitedFolders.Contains(f.Id)) continue;
+                if (!visitedFolders.Add(f.Id)) continue;
 
-                visitedFolders.Add(f.Id);
                 clean.AddChildFolder("", f.Id);
-                CopySanitizedSubtree(loaded, clean, f.Id, folderMap, activeRepGuids, visitedFolders, visitedBlocks);
+                CopySanitizedSubtree(source, clean, f.Id, folderMap, activeRepGuids, visitedFolders, visitedBlocks);
             }
 
+            // 未登録の現存ブロックをルートへ補完
+            List<OutlinerChildRef> rootList = clean.GetOrCreateChildren("");
             for (int i = 0; i < logicalEntries.Count; i++)
             {
                 List<BlockBehaviour> entry = logicalEntries[i];
                 if (entry == null || entry.Count == 0 || entry[0] == null) continue;
 
                 Guid repGuid = entry[0].Guid;
-                if (repGuid == Guid.Empty || visitedBlocks.Contains(repGuid)) continue;
+                if (repGuid == Guid.Empty || !visitedBlocks.Add(repGuid)) continue;
 
-                visitedBlocks.Add(repGuid);
-                clean.AddChildBlock("", repGuid);
+                OutlinerChildRef bRef = new OutlinerChildRef();
+                bRef.IsFolder = false;
+                bRef.BlockGuid = repGuid;
+                if (repGuid == coreGuid)
+                {
+                    rootList.Insert(0, bRef);
+                }
+                else
+                {
+                    rootList.Add(bRef);
+                }
             }
-            OutlinerState.NormalizeCoreAtTreeFront(clean, coreGuid);
 
-            ResolveDiscontinuitiesTopDown(clean, "", bsgIndexByGuid, 0);
-            SortAllChildrenByBsgOrder(clean, bsgIndexByGuid, coreGuid);
-            OutlinerState.NormalizeCoreAtTreeFront(clean, coreGuid);
+            CopySanitizedGroups(source, clean, activeRepGuids);
+            return clean;
+        }
 
-            for (int i = 0; i < loaded.Groups.Count; i++)
+        private static void CopySanitizedGroups(
+            OutlinerMachineData source,
+            OutlinerMachineData dest,
+            HashSet<Guid> activeRepGuids)
+        {
+            for (int i = 0; i < source.Groups.Count; i++)
             {
-                OutlinerGroupData g = loaded.Groups[i];
+                OutlinerGroupData g = source.Groups[i];
                 if (g == null || g.IsVirtual || string.IsNullOrEmpty(g.Id)) continue;
 
                 OutlinerGroupData gc = new OutlinerGroupData();
@@ -555,18 +542,17 @@ namespace OutlinerSpace
                 gc.IsExpanded = g.IsExpanded;
                 gc.IsVirtual = false;
 
+                HashSet<Guid> seenInGroup = new HashSet<Guid>();
                 for (int j = 0; j < g.BlockGuids.Count; j++)
                 {
                     Guid bg = g.BlockGuids[j];
-                    if (activeRepGuids.Contains(bg) && !gc.BlockGuids.Contains(bg))
+                    if (activeRepGuids.Contains(bg) && seenInGroup.Add(bg))
                     {
                         gc.BlockGuids.Add(bg);
                     }
                 }
-                clean.Groups.Add(gc);
+                dest.Groups.Add(gc);
             }
-
-            return clean;
         }
 
         private static void ResolveDiscontinuitiesTopDown(
@@ -754,7 +740,6 @@ namespace OutlinerSpace
                     {
                         SortableChildEntry se = new SortableChildEntry();
                         se.MinBsgIndex = minIdx;
-                        se.OriginalIndex = i;
                         se.Child = child;
                         nonEmpty.Add(se);
                     }
@@ -767,6 +752,7 @@ namespace OutlinerSpace
                     }
                 }
 
+                // 安定挿入ソート
                 for (int i = 1; i < nonEmpty.Count; i++)
                 {
                     SortableChildEntry key = nonEmpty[i];
@@ -886,9 +872,8 @@ namespace OutlinerSpace
                 {
                     if (string.IsNullOrEmpty(item.FolderId)) continue;
                     if (!validFolders.ContainsKey(item.FolderId)) continue;
-                    if (visitedFolders.Contains(item.FolderId)) continue;
+                    if (!visitedFolders.Add(item.FolderId)) continue;
 
-                    visitedFolders.Add(item.FolderId);
                     dest.AddChildFolder(parentId, item.FolderId);
                     CopySanitizedSubtree(source, dest, item.FolderId, validFolders, activeRepGuids, visitedFolders, visitedBlocks);
                 }
@@ -896,37 +881,11 @@ namespace OutlinerSpace
                 {
                     if (item.BlockGuid == Guid.Empty) continue;
                     if (!activeRepGuids.Contains(item.BlockGuid)) continue;
-                    if (visitedBlocks.Contains(item.BlockGuid)) continue;
+                    if (!visitedBlocks.Add(item.BlockGuid)) continue;
 
-                    visitedBlocks.Add(item.BlockGuid);
                     dest.AddChildBlock(parentId, item.BlockGuid);
                 }
             }
-        }
-
-        private static void EnsureCoreAtRootTop(OutlinerMachineData data, Guid coreGuid)
-        {
-            if (data == null || coreGuid == Guid.Empty) return;
-
-            foreach (KeyValuePair<string, List<OutlinerChildRef>> pair in data.ChildrenByParent)
-            {
-                List<OutlinerChildRef> list = pair.Value;
-                if (list == null) continue;
-
-                for (int i = list.Count - 1; i >= 0; i--)
-                {
-                    OutlinerChildRef item = list[i];
-                    if (item != null && !item.IsFolder && item.BlockGuid == coreGuid)
-                    {
-                        list.RemoveAt(i);
-                    }
-                }
-            }
-
-            OutlinerChildRef coreRef = new OutlinerChildRef();
-            coreRef.IsFolder = false;
-            coreRef.BlockGuid = coreGuid;
-            data.GetOrCreateChildren("").Insert(0, coreRef);
         }
 
         private static void CountRecordedMatches(
@@ -970,21 +929,6 @@ namespace OutlinerSpace
                     if (activeRepGuids.Contains(bg)) matchedBlocks++;
                 }
             }
-        }
-
-        private static Guid FindPrimaryCoreGuid(List<BlockBehaviour> blocks)
-        {
-            if (blocks == null) return Guid.Empty;
-
-            for (int i = 0; i < blocks.Count; i++)
-            {
-                BlockBehaviour bb = blocks[i];
-                if (bb != null && bb.BlockID == 0 && bb.Guid != Guid.Empty)
-                {
-                    return bb.Guid;
-                }
-            }
-            return Guid.Empty;
         }
 
         private static string BuildFileName(string machineName, Guid coreGuid)

@@ -2,10 +2,11 @@ using Besiege.UI;
 using Besiege.UI.Serialization;
 using Modding;
 using System;
+using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
-using UnityEngine.EventSystems;
 
 namespace OutlinerSpace
 {
@@ -19,6 +20,10 @@ namespace OutlinerSpace
         private const string HEADER_ICON_REL_PATH = "Icon";
         private const string MAIN_PANEL_NAME = "MainPanel";
         private const string SHOW_ALL_BUTTON_PATH = "MainPanel/ShowAllButton";
+        private const string EXPAND_ALL_BUTTON_PATH = "MainPanel/ExpandButton";
+
+        private const string COLLAPSE_ALL_LABEL = "collapse all";
+        private const string EXPAND_ALL_LABEL = "expand all";
 
         private static readonly Vector3 HUD_LOCAL_OFFSET = new Vector3(0.1f, -0.9f, 8f);
 
@@ -27,9 +32,15 @@ namespace OutlinerSpace
         private static GameObject mainPanelObject;
         private static RectTransform headerIconRect;
         private static bool isMainPanelOpen = true;
-
         private static CanvasGroup rootCanvasGroup;
         private static Camera cachedHudCamera;
+
+        private static Button expandAllButton;
+        private static Text expandAllButtonText;
+        private static bool hasCachedExpandState = false;
+        private static TabType lastExpandTab = TabType.Group;
+        private static bool lastHasExpandable = false;
+        private static bool lastAnyExpanded = false;
 
         public static GameObject CurrentProjectObject
         {
@@ -73,12 +84,20 @@ namespace OutlinerSpace
             TabController.ClearUI();
             ListController.ClearUI();
             GroupListController.ClearUI();
-            ElementTemplates.Clear();
             SortListController.ClearUI();
+            ElementTemplates.Clear();
+
             boundToggleProjectObject = null;
             mainPanelObject = null;
             headerIconRect = null;
             currentProjectObject = null;
+            expandAllButton = null;
+            expandAllButtonText = null;
+            hasCachedExpandState = false;
+            lastExpandTab = TabType.Group;
+            lastHasExpandable = false;
+            lastAnyExpanded = false;
+
             if (rootCanvasGroup != null)
             {
                 rootCanvasGroup.blocksRaycasts = true;
@@ -100,10 +119,7 @@ namespace OutlinerSpace
             {
                 SetProjectVisible(!StatMaster.levelSimulating);
                 OutlinerSaveHelper.ScheduleSceneAutoRestore();
-                ListController.RequestRebuild();
-                GroupListController.RequestRebuild();
-                GroupActionController.ForceRefreshButtonLabel();
-                SortListController.RequestRebuild();
+                RequestAllPanelsRefresh();
                 return;
             }
 
@@ -130,6 +146,7 @@ namespace OutlinerSpace
                     if (existing != null)
                     {
                         currentProjectObject = existing;
+                        EnsureRootCanvasGroup(currentProjectObject);
                         SetProjectVisible(!StatMaster.levelSimulating);
                         BindSubControllers(currentProjectObject.transform);
                         return;
@@ -158,14 +175,7 @@ namespace OutlinerSpace
                 }
 
                 currentProjectObject = project.gameObject;
-
-                rootCanvasGroup = currentProjectObject.GetComponent<CanvasGroup>();
-                if (rootCanvasGroup == null)
-                {
-                    rootCanvasGroup = currentProjectObject.AddComponent<CanvasGroup>();
-                }
-                rootCanvasGroup.blocksRaycasts = true;
-                cachedHudCamera = null;
+                EnsureRootCanvasGroup(currentProjectObject);
 
                 if (hudParent != null)
                 {
@@ -218,10 +228,83 @@ namespace OutlinerSpace
 
             if (open)
             {
-                ListController.RequestRebuild();
-                GroupListController.RequestRebuild();
-                GroupActionController.ForceRefreshButtonLabel();
+                RequestAllPanelsRefresh();
             }
+        }
+
+        public static void ForceRefreshExpandAllButton()
+        {
+            hasCachedExpandState = false;
+            UpdateExpandAllButton();
+        }
+
+        public static void UpdateExpandAllButton()
+        {
+            if (expandAllButton == null && expandAllButtonText == null) return;
+
+            TabType tab = TabController.CurrentTab;
+            bool hasContainers = false;
+            bool anyExpanded = false;
+
+            if (tab == TabType.Hierarchy)
+            {
+                GetHierarchyExpandAllState(out hasContainers, out anyExpanded);
+            }
+            else if (tab == TabType.Group)
+            {
+                GroupListController.GetExpandAllState(out hasContainers, out anyExpanded);
+            }
+            else if (tab == TabType.Sort)
+            {
+                SortListController.GetExpandAllState(out hasContainers, out anyExpanded);
+            }
+
+            if (hasCachedExpandState &&
+                tab == lastExpandTab &&
+                hasContainers == lastHasExpandable &&
+                anyExpanded == lastAnyExpanded)
+            {
+                return;
+            }
+
+            hasCachedExpandState = true;
+            lastExpandTab = tab;
+            lastHasExpandable = hasContainers;
+            lastAnyExpanded = anyExpanded;
+
+            if (expandAllButton != null)
+            {
+                expandAllButton.interactable = hasContainers;
+            }
+
+            if (expandAllButtonText != null)
+            {
+                expandAllButtonText.text = (!hasContainers || anyExpanded)
+                    ? COLLAPSE_ALL_LABEL
+                    : EXPAND_ALL_LABEL;
+            }
+        }
+
+        private static void EnsureRootCanvasGroup(GameObject projectObj)
+        {
+            if (projectObj == null) return;
+
+            rootCanvasGroup = projectObj.GetComponent<CanvasGroup>();
+            if (rootCanvasGroup == null)
+            {
+                rootCanvasGroup = projectObj.AddComponent<CanvasGroup>();
+            }
+            rootCanvasGroup.blocksRaycasts = true;
+            cachedHudCamera = null;
+        }
+
+        private static void RequestAllPanelsRefresh()
+        {
+            ListController.RequestRebuild();
+            GroupListController.RequestRebuild();
+            SortListController.RequestRebuild();
+            GroupActionController.ForceRefreshButtonLabel();
+            ForceRefreshExpandAllButton();
         }
 
         private static void BindSubControllers(Transform projectRoot)
@@ -236,6 +319,7 @@ namespace OutlinerSpace
             ListController.BindUI(projectRoot);
             GroupListController.BindUI(projectRoot);
             SortListController.BindUI(projectRoot);
+            ForceRefreshExpandAllButton();
         }
 
         private static void BindMainPanelControls(Transform projectRoot)
@@ -247,7 +331,6 @@ namespace OutlinerSpace
                 SetMainPanelOpen(isMainPanelOpen);
                 return;
             }
-
             boundToggleProjectObject = projectRoot.gameObject;
 
             Transform panelT = projectRoot.Find(MAIN_PANEL_NAME);
@@ -278,9 +361,7 @@ namespace OutlinerSpace
                 Button toggleBtn = toggleBtnT.GetComponent<Button>();
                 if (toggleBtn != null)
                 {
-                    Navigation nav = new Navigation();
-                    nav.mode = Navigation.Mode.None;
-                    toggleBtn.navigation = nav;
+                    ElementTemplates.DisableNavigation(toggleBtn);
                     toggleBtn.onClick.AddListener(ToggleMainPanel);
                 }
                 else
@@ -293,7 +374,6 @@ namespace OutlinerSpace
                 ModConsole.Log("Outliner : '" + HEADER_TOGGLE_PATH + "' が見つかりません。");
             }
 
-            // ShowAllButton（all show）接続
             Transform showAllT = projectRoot.Find(SHOW_ALL_BUTTON_PATH);
             if (showAllT == null)
             {
@@ -304,9 +384,7 @@ namespace OutlinerSpace
                 Button showAllBtn = showAllT.GetComponent<Button>();
                 if (showAllBtn != null)
                 {
-                    Navigation nav = new Navigation();
-                    nav.mode = Navigation.Mode.None;
-                    showAllBtn.navigation = nav;
+                    ElementTemplates.DisableNavigation(showAllBtn);
                     showAllBtn.onClick.AddListener(OnShowAllClicked);
                 }
                 else
@@ -319,7 +397,115 @@ namespace OutlinerSpace
                 ModConsole.Log("Outliner : '" + SHOW_ALL_BUTTON_PATH + "' が見つかりません。");
             }
 
+            BindExpandAllButton(projectRoot, panelT);
             SetMainPanelOpen(isMainPanelOpen);
+        }
+
+        private static void BindExpandAllButton(Transform projectRoot, Transform mainPanelT)
+        {
+            // ElementFile 側の ExpandButton と混ざらないよう MainPanel 直下のみを検索
+            Transform btnTransform = projectRoot.Find(EXPAND_ALL_BUTTON_PATH);
+            if (btnTransform == null && mainPanelT != null)
+            {
+                btnTransform = FindDirectChildIgnoreCase(mainPanelT, "ExpandButton");
+            }
+            if (btnTransform == null)
+            {
+                ModConsole.Log("Outliner : '" + EXPAND_ALL_BUTTON_PATH + "' が見つかりません。");
+                return;
+            }
+
+            Button btn = btnTransform.GetComponent<Button>();
+            if (btn == null)
+            {
+                ModConsole.Log("Outliner : '" + EXPAND_ALL_BUTTON_PATH + "' に Button コンポーネントがありません。");
+                return;
+            }
+
+            ElementTemplates.DisableNavigation(btn);
+            btn.onClick.AddListener(OnExpandAllClicked);
+            expandAllButton = btn;
+
+            Transform textT = btnTransform.Find("Text");
+            if (textT != null)
+            {
+                expandAllButtonText = textT.GetComponent<Text>();
+            }
+            if (expandAllButtonText == null)
+            {
+                expandAllButtonText = btnTransform.GetComponentInChildren<Text>(true);
+            }
+        }
+
+        private static void OnExpandAllClicked()
+        {
+            if (StatMaster.levelSimulating) return;
+            if (!Mod.CanUseMod()) return;
+
+            TabType tab = TabController.CurrentTab;
+            if (tab == TabType.Hierarchy)
+            {
+                ToggleHierarchyExpandAll();
+            }
+            else if (tab == TabType.Group)
+            {
+                GroupListController.ToggleExpandAll();
+            }
+            else if (tab == TabType.Sort)
+            {
+                SortListController.ToggleExpandAll();
+            }
+
+            ForceRefreshExpandAllButton();
+        }
+
+        private static void GetHierarchyExpandAllState(out bool hasContainers, out bool anyExpanded)
+        {
+            hasContainers = false;
+            anyExpanded = false;
+
+            List<OutlinerFolderData> folders = OutlinerState.CurrentData.Folders;
+            if (folders == null) return;
+
+            for (int i = 0; i < folders.Count; i++)
+            {
+                OutlinerFolderData f = folders[i];
+                if (f == null) continue;
+
+                hasContainers = true;
+                if (f.IsExpanded)
+                {
+                    anyExpanded = true;
+                    break;
+                }
+            }
+        }
+
+        private static void ToggleHierarchyExpandAll()
+        {
+            bool hasContainers;
+            bool anyExpanded;
+            GetHierarchyExpandAllState(out hasContainers, out anyExpanded);
+            if (!hasContainers) return;
+
+            bool nextExpanded = !anyExpanded;
+            bool changed = false;
+            List<OutlinerFolderData> folders = OutlinerState.CurrentData.Folders;
+            for (int i = 0; i < folders.Count; i++)
+            {
+                OutlinerFolderData f = folders[i];
+                if (f != null && f.IsExpanded != nextExpanded)
+                {
+                    f.IsExpanded = nextExpanded;
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                OutlinerState.MarkDirty();
+                ListController.RequestRebuild();
+            }
         }
 
         private static void OnShowAllClicked()
@@ -339,6 +525,24 @@ namespace OutlinerSpace
                 if (string.Equals(child.name, PROJECT_NAME, StringComparison.OrdinalIgnoreCase))
                 {
                     return child.gameObject;
+                }
+            }
+            return null;
+        }
+
+        private static Transform FindDirectChildIgnoreCase(Transform parent, string targetName)
+        {
+            if (parent == null || string.IsNullOrEmpty(targetName)) return null;
+
+            Transform direct = parent.Find(targetName);
+            if (direct != null) return direct;
+
+            for (int i = 0; i < parent.childCount; i++)
+            {
+                Transform child = parent.GetChild(i);
+                if (child != null && string.Equals(child.name, targetName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return child;
                 }
             }
             return null;
