@@ -21,6 +21,15 @@ namespace OutlinerSpace
         private static int lastBlockCount = -1;
         private static int lastDisplayedCount = -1;
 
+        public static bool NeedsBlockRefresh
+        {
+            get
+            {
+                return addGroupButtonText != null &&
+                       BlockSelectionHelper.SelectionVersion != lastSelectionVersion;
+            }
+        }
+
         public static void BindUI(Transform projectRoot)
         {
             if (projectRoot == null)

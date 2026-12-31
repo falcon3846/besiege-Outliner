@@ -5,6 +5,12 @@ namespace OutlinerSpace
 {
     public class OutlinerController : MonoBehaviour
     {
+        private const float OPEN_BLOCKS_POLL_INTERVAL = 0.15f;
+        private const float CLOSED_BLOCKS_POLL_INTERVAL = 0.40f;
+
+        private static Machine lastPolledMachine = null;
+        private static float nextBlocksPollTime = 0f;
+
         private void Update()
         {
             if (Mod.SceneNotPlayable()) return;
@@ -14,6 +20,8 @@ namespace OutlinerSpace
 
             if (!isEditing)
             {
+                lastPolledMachine = null;
+                nextBlocksPollTime = 0f;
                 CameraHelper.Unlock();
                 RenameWindowController.Close();
                 return;
@@ -26,23 +34,38 @@ namespace OutlinerSpace
             List<BlockBehaviour> activeBlocks = null;
             if (Mod.CanUseMod())
             {
+                BlockSelectionHelper.SyncExternalSelection();
+
                 activeMachine = Machine.Active();
                 if (activeMachine != null)
                 {
-                    activeBlocks = activeMachine.BuildingBlocks;
+                    bool panelOpen = UIController.IsMainPanelOpen;
+                    bool needImmediate =
+                        activeMachine != lastPolledMachine ||
+                        OutlinerSaveHelper.HasPendingAutoLoad ||
+                        (panelOpen && (GroupActionController.NeedsBlockRefresh || ActiveTabNeedsImmediateRefresh()));
+
+                    if (needImmediate || Time.unscaledTime >= nextBlocksPollTime)
+                    {
+                        activeBlocks = activeMachine.BuildingBlocks;
+                        lastPolledMachine = activeMachine;
+                        nextBlocksPollTime = Time.unscaledTime + (panelOpen ? OPEN_BLOCKS_POLL_INTERVAL : CLOSED_BLOCKS_POLL_INTERVAL);
+                    }
                 }
 
                 if (activeMachine != null && activeBlocks != null)
                 {
                     OutlinerSaveHelper.Tick(activeMachine, activeBlocks);
                 }
-                BlockSelectionHelper.SyncExternalSelection();
             }
 
             if (!UIController.IsMainPanelOpen) return;
 
             RenameWindowController.Tick();
-            GroupActionController.Tick(activeBlocks);
+            if (activeBlocks != null)
+            {
+                GroupActionController.Tick(activeBlocks);
+            }
 
             if (TabController.CurrentTab == TabType.Hierarchy)
             {
@@ -70,6 +93,15 @@ namespace OutlinerSpace
             }
 
             WarningOffsetController.Tick();
+        }
+
+        private static bool ActiveTabNeedsImmediateRefresh()
+        {
+            TabType tab = TabController.CurrentTab;
+            if (tab == TabType.Hierarchy) return ListController.NeedsImmediateRefresh;
+            if (tab == TabType.Group) return GroupListController.NeedsImmediateRefresh;
+            if (tab == TabType.Sort) return SortListController.NeedsImmediateRefresh;
+            return false;
         }
     }
 }

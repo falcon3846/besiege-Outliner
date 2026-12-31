@@ -16,9 +16,11 @@ namespace OutlinerSpace
         public const float COLLAPSED_ICON_ANGLE_Z = 90f;
 
         private const string HUD_TOP_LEFT_PATH = "HUD/TopBar/Align (Top Left)";
+        private const string HEADER_NAME = "Header";
         private const string HEADER_TOGGLE_PATH = "Header/IconButton";
         private const string HEADER_ICON_REL_PATH = "Icon";
         private const string MAIN_PANEL_NAME = "MainPanel";
+        private const string RENAME_WINDOW_PATH = "MainPanel/RenameWindow";
         private const string SHOW_ALL_BUTTON_PATH = "MainPanel/ShowAllButton";
         private const string EXPAND_ALL_BUTTON_PATH = "MainPanel/ExpandButton";
 
@@ -30,9 +32,13 @@ namespace OutlinerSpace
         private static GameObject currentProjectObject;
         private static GameObject boundToggleProjectObject;
         private static GameObject mainPanelObject;
+        private static RectTransform headerRect;
+        private static RectTransform mainPanelRect;
+        private static RectTransform renameWindowRect;
         private static RectTransform headerIconRect;
         private static bool isMainPanelOpen = true;
         private static CanvasGroup rootCanvasGroup;
+        private static Canvas cachedRootCanvas;
         private static Camera cachedHudCamera;
 
         private static Button expandAllButton;
@@ -89,6 +95,9 @@ namespace OutlinerSpace
 
             boundToggleProjectObject = null;
             mainPanelObject = null;
+            headerRect = null;
+            mainPanelRect = null;
+            renameWindowRect = null;
             headerIconRect = null;
             currentProjectObject = null;
             expandAllButton = null;
@@ -103,6 +112,7 @@ namespace OutlinerSpace
                 rootCanvasGroup.blocksRaycasts = true;
             }
             rootCanvasGroup = null;
+            cachedRootCanvas = null;
             cachedHudCamera = null;
         }
 
@@ -232,6 +242,46 @@ namespace OutlinerSpace
             }
         }
 
+        public static bool IsPointerOverOutlinerRect(Vector2 screenPos)
+        {
+            if (currentProjectObject == null || !currentProjectObject.activeInHierarchy)
+            {
+                return false;
+            }
+
+            Camera uiCam = GetUiEventCamera();
+
+            if (IsScreenPointInRect(headerRect, screenPos, uiCam))
+            {
+                return true;
+            }
+
+            if (isMainPanelOpen)
+            {
+                if (IsScreenPointInRect(mainPanelRect, screenPos, uiCam))
+                {
+                    return true;
+                }
+                if (IsScreenPointInRect(renameWindowRect, screenPos, uiCam))
+                {
+                    return true;
+                }
+                if (TabController.CurrentTab == TabType.Sort &&
+                    SortListController.IsPointerOverOpenDropdown(screenPos, uiCam))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static bool IsScreenPointInRect(RectTransform rt, Vector2 screenPos, Camera uiCam)
+        {
+            if (rt == null || !rt.gameObject.activeInHierarchy) return false;
+            return RectTransformUtility.RectangleContainsScreenPoint(rt, screenPos, uiCam);
+        }
+
         public static void ForceRefreshExpandAllButton()
         {
             hasCachedExpandState = false;
@@ -295,7 +345,34 @@ namespace OutlinerSpace
                 rootCanvasGroup = projectObj.AddComponent<CanvasGroup>();
             }
             rootCanvasGroup.blocksRaycasts = true;
+            cachedRootCanvas = projectObj.GetComponentInParent<Canvas>();
             cachedHudCamera = null;
+        }
+
+        private static Camera GetUiEventCamera()
+        {
+            if (cachedRootCanvas == null && currentProjectObject != null)
+            {
+                cachedRootCanvas = currentProjectObject.GetComponentInParent<Canvas>();
+            }
+
+            if (cachedRootCanvas != null)
+            {
+                if (cachedRootCanvas.renderMode == RenderMode.ScreenSpaceOverlay)
+                {
+                    return null;
+                }
+                if (cachedRootCanvas.worldCamera != null)
+                {
+                    return cachedRootCanvas.worldCamera;
+                }
+            }
+
+            if (currentProjectObject != null)
+            {
+                return GetHudCamera(1 << currentProjectObject.layer);
+            }
+            return null;
         }
 
         private static void RequestAllPanelsRefresh()
@@ -333,16 +410,31 @@ namespace OutlinerSpace
             }
             boundToggleProjectObject = projectRoot.gameObject;
 
+            Transform headerT = projectRoot.Find(HEADER_NAME);
+            if (headerT == null)
+            {
+                headerT = FindChildIgnoreCase(projectRoot, HEADER_NAME);
+            }
+            headerRect = (headerT != null) ? headerT.GetComponent<RectTransform>() : null;
+
             Transform panelT = projectRoot.Find(MAIN_PANEL_NAME);
             if (panelT == null)
             {
                 panelT = FindChildIgnoreCase(projectRoot, MAIN_PANEL_NAME);
             }
             mainPanelObject = (panelT != null) ? panelT.gameObject : null;
+            mainPanelRect = (panelT != null) ? panelT.GetComponent<RectTransform>() : null;
             if (mainPanelObject == null)
             {
                 ModConsole.Log("Outliner : '" + MAIN_PANEL_NAME + "' が見つかりません。");
             }
+
+            Transform renameT = projectRoot.Find(RENAME_WINDOW_PATH);
+            if (renameT == null)
+            {
+                renameT = FindChildIgnoreCase(projectRoot, "RenameWindow");
+            }
+            renameWindowRect = (renameT != null) ? renameT.GetComponent<RectTransform>() : null;
 
             Transform toggleBtnT = projectRoot.Find(HEADER_TOGGLE_PATH);
             if (toggleBtnT == null)
@@ -616,10 +708,12 @@ namespace OutlinerSpace
                 }
             }
 
-            // Besiege 本体のセーブ／ロード画面などネイティブ HUD が手前にある間のクリック貫通を遮断
+            // マウスが Outliner 上にある間だけネイティブ HUD の重なりをチェック
             if (rootCanvasGroup != null)
             {
-                bool blocked = !DragDropHelper.IsDragging && IsPointerOverNativeHudInFront();
+                bool blocked = !DragDropHelper.IsDragging &&
+                               IsPointerOverOutlinerRect(Input.mousePosition) &&
+                               IsPointerOverNativeHudInFront();
                 if (rootCanvasGroup.blocksRaycasts == blocked)
                 {
                     rootCanvasGroup.blocksRaycasts = !blocked;

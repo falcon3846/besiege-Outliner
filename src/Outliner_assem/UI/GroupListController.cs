@@ -88,6 +88,9 @@ namespace OutlinerSpace
         private static int lastStructureSignature = 0;
         private static int lastDataVersion = -1;
         private static bool forceRebuild = true;
+        private static int lastVisualSelectionVersion = -1;
+        private static int lastVisualVisibilityVersion = -1;
+        private static bool visualsDirty = true;
 
         public static void BindUI(Transform projectRoot)
         {
@@ -146,11 +149,18 @@ namespace OutlinerSpace
             lastStructureSignature = 0;
             lastDataVersion = -1;
             forceRebuild = true;
+            lastVisualSelectionVersion = -1;
+            lastVisualVisibilityVersion = -1;
+            visualsDirty = true;
         }
 
         public static void RequestRebuild()
         {
             forceRebuild = true;
+        }
+        public static bool NeedsImmediateRefresh
+        {
+            get { return forceRebuild; }
         }
 
         public static void GetExpandAllState(out bool hasContainers, out bool anyExpanded)
@@ -218,12 +228,15 @@ namespace OutlinerSpace
                     UpdateDropPreview(lastDragEventData);
                 }
 
-                UpdateRowVisuals();
+                UpdateRowVisuals(true);
                 return;
             }
 
-            RefreshIfNeeded(blocks);
-            UpdateRowVisuals();
+            if (blocks != null)
+            {
+                RefreshIfNeeded(blocks);
+            }
+            UpdateRowVisuals(false);
         }
 
         private static void RefreshIfNeeded(List<BlockBehaviour> blocks)
@@ -334,6 +347,7 @@ namespace OutlinerSpace
                 ElementTemplates.AttachRowClick(groupRow, groupBg, delegate
                 {
                     BlockSelectionHelper.HandleGroupListClick(capturedGroupRowIndex, selectableRows);
+                    visualsDirty = true;
                 });
 
                 DragDropHelper.AttachDragHandle(
@@ -444,6 +458,7 @@ namespace OutlinerSpace
                     ElementTemplates.AttachRowClick(blockRow, blockBg, delegate
                     {
                         BlockSelectionHelper.HandleGroupListClick(capturedMemberRowIndex, selectableRows);
+                        visualsDirty = true;
                     });
                     ElementTemplates.BindChildButtonClick(blockRow.transform, "BlockButton", delegate
                     {
@@ -496,7 +511,7 @@ namespace OutlinerSpace
                 scrollBackdrop.transform.SetAsFirstSibling();
             }
 
-            UpdateRowVisuals();
+            UpdateRowVisuals(true);
         }
 
         // ------------------------------------------------------------------
@@ -666,6 +681,7 @@ namespace OutlinerSpace
             draggedBlockGuids.Clear();
             DragDropHelper.SetDragging(false);
             DragDropHelper.HideInsertLine(insertLineRect);
+            visualsDirty = true;
         }
 
         private static void ApplyDraggedRowVisuals(bool dimmed)
@@ -816,9 +832,23 @@ namespace OutlinerSpace
         // 表示更新・破棄
         // ------------------------------------------------------------------
 
-        private static void UpdateRowVisuals()
+        private static void UpdateRowVisuals(bool force)
         {
             if (groupRowViews.Count == 0 && memberRowViews.Count == 0) return;
+
+            int selVer = BlockSelectionHelper.SelectionVersion;
+            int visVer = BlockVisibilityHelper.VisibilityVersion;
+            if (!force &&
+                !visualsDirty &&
+                selVer == lastVisualSelectionVersion &&
+                visVer == lastVisualVisibilityVersion)
+            {
+                return;
+            }
+
+            lastVisualSelectionVersion = selVer;
+            lastVisualVisibilityVersion = visVer;
+            visualsDirty = false;
 
             HashSet<BlockBehaviour> selectedSet = BlockSelectionHelper.BuildSelectedSet();
 

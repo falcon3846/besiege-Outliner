@@ -178,6 +178,9 @@ namespace OutlinerSpace
         private static FilterMode lastBuiltFilterMode = FilterMode.None;
         private static float nextDynamicCheckTime = 0f;
         private static bool forceRebuild = true;
+        private static int lastVisualSelectionVersion = -1;
+        private static int lastVisualVisibilityVersion = -1;
+        private static bool visualsDirty = true;
 
         public static void BindUI(Transform projectRoot)
         {
@@ -291,11 +294,34 @@ namespace OutlinerSpace
             lastBuiltFilterMode = FilterMode.None;
             nextDynamicCheckTime = 0f;
             forceRebuild = true;
+            lastVisualSelectionVersion = -1;
+            lastVisualVisibilityVersion = -1;
+            visualsDirty = true;
         }
 
         public static void RequestRebuild()
         {
             forceRebuild = true;
+        }
+
+        public static bool NeedsImmediateRefresh
+        {
+            get { return forceRebuild; }
+        }
+
+        public static bool IsPointerOverOpenDropdown(Vector2 screenPos, Camera uiCam)
+        {
+            return IsScreenPointInOpenDropdownList(sortDropdown, screenPos, uiCam) ||
+                   IsScreenPointInOpenDropdownList(filterDropdown, screenPos, uiCam) ||
+                   IsScreenPointInOpenDropdownList(subFilterDropdown, screenPos, uiCam);
+        }
+
+        private static bool IsScreenPointInOpenDropdownList(Dropdown dd, Vector2 screenPos, Camera uiCam)
+        {
+            if (dd == null) return false;
+            Transform listT = dd.transform.Find("Dropdown List");
+            if (listT == null) return false;
+            return UIController.IsScreenPointInRect(listT as RectTransform, screenPos, uiCam);
         }
 
         public static void GetExpandAllState(out bool hasContainers, out bool anyExpanded)
@@ -356,8 +382,11 @@ namespace OutlinerSpace
             FixOpenDropdownListDirection(filterDropdown);
             FixOpenDropdownListDirection(subFilterDropdown);
 
-            RefreshIfNeeded(machine, blocks);
-            UpdateRowVisuals();
+            if (blocks != null)
+            {
+                RefreshIfNeeded(machine, blocks);
+            }
+            UpdateRowVisuals(false);
         }
 
         private static Dropdown BindDropdown(
@@ -941,6 +970,7 @@ namespace OutlinerSpace
                     ElementTemplates.AttachRowClick(headerRow, headerBg, delegate
                     {
                         BlockSelectionHelper.HandleSortListClick(capturedHeaderIndex, selectableRows);
+                        visualsDirty = true;
                     });
 
                     HideButtonRefs headerHideBtn = ElementTemplates.FindHideButton(headerRow.transform);
@@ -1004,7 +1034,7 @@ namespace OutlinerSpace
                 scrollBackdrop.transform.SetAsFirstSibling();
             }
 
-            UpdateRowVisuals();
+            UpdateRowVisuals(true);
         }
 
         private static float AppendBlockRow(
@@ -1058,6 +1088,7 @@ namespace OutlinerSpace
             ElementTemplates.AttachRowClick(blockRow, blockBg, delegate
             {
                 BlockSelectionHelper.HandleSortListClick(capturedRowIndex, selectableRows);
+                visualsDirty = true;
             });
             ElementTemplates.BindChildButtonClick(blockRow.transform, "BlockButton", delegate
             {
@@ -1091,9 +1122,23 @@ namespace OutlinerSpace
             return cursorY;
         }
 
-        private static void UpdateRowVisuals()
+        private static void UpdateRowVisuals(bool force)
         {
             if (headerRowViews.Count == 0 && memberRowViews.Count == 0) return;
+
+            int selVer = BlockSelectionHelper.SelectionVersion;
+            int visVer = BlockVisibilityHelper.VisibilityVersion;
+            if (!force &&
+                !visualsDirty &&
+                selVer == lastVisualSelectionVersion &&
+                visVer == lastVisualVisibilityVersion)
+            {
+                return;
+            }
+
+            lastVisualSelectionVersion = selVer;
+            lastVisualVisibilityVersion = visVer;
+            visualsDirty = false;
 
             HashSet<BlockBehaviour> selectedSet = BlockSelectionHelper.BuildSelectedSet();
 

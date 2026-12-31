@@ -5,6 +5,8 @@ namespace OutlinerSpace
 {
     public static class BlockVisibilityHelper
     {
+        private const float PRUNE_INTERVAL = 0.5f;
+
         private class HiddenBlockState
         {
             public List<Renderer> DisabledRenderers = new List<Renderer>();
@@ -15,6 +17,7 @@ namespace OutlinerSpace
             new Dictionary<BlockBehaviour, HiddenBlockState>();
 
         private static int visibilityVersion = 0;
+        private static float nextPruneTime = 0f;
 
         public static int VisibilityVersion
         {
@@ -82,6 +85,7 @@ namespace OutlinerSpace
 
             bool hadAny = (hiddenBlocks.Count > 0);
             hiddenBlocks.Clear();
+            nextPruneTime = 0f;
             if (hadAny)
             {
                 visibilityVersion++;
@@ -92,6 +96,7 @@ namespace OutlinerSpace
 
         public static void ClearHiddenRecords()
         {
+            nextPruneTime = 0f;
             if (hiddenBlocks.Count == 0) return;
 
             hiddenBlocks.Clear();
@@ -132,8 +137,12 @@ namespace OutlinerSpace
             if (StatMaster.levelSimulating) return;
             if (hiddenBlocks.Count == 0) return;
 
-            PruneDestroyedBlocks();
-            if (hiddenBlocks.Count == 0) return;
+            if (Time.unscaledTime >= nextPruneTime)
+            {
+                nextPruneTime = Time.unscaledTime + PRUNE_INTERVAL;
+                PruneDestroyedBlocks();
+                if (hiddenBlocks.Count == 0) return;
+            }
 
             if (AdvancedBlockEditor.Instance == null || AdvancedBlockEditor.Instance.selectionController == null)
             {

@@ -1,6 +1,4 @@
-using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.EventSystems;
 
 namespace OutlinerSpace
 {
@@ -8,7 +6,6 @@ namespace OutlinerSpace
     {
         private const float FOCUS_GRACE_SECONDS = 1.0f;
 
-        private static readonly List<RaycastResult> raycastResults = new List<RaycastResult>();
         private static MouseOrbit cachedOrbit = null;
         private static MouseOrbit lockedOrbit = null;
         private static float focusGraceUntil = 0f;
@@ -36,13 +33,14 @@ namespace OutlinerSpace
                 Unlock();
                 return;
             }
+
             if (DragDropHelper.IsDragging)
             {
                 Lock();
                 return;
             }
 
-            bool pointerOver = IsPointerOverOutliner();
+            bool pointerOver = UIController.IsPointerOverOutlinerRect(Input.mousePosition);
             bool hasCameraInput =
                 Mathf.Abs(Input.GetAxis("Mouse ScrollWheel")) > 0.0001f ||
                 Input.GetMouseButton(1) ||
@@ -72,7 +70,6 @@ namespace OutlinerSpace
             // フォーカス移動が動作するよう一時的にロックを解除
             focusGraceUntil = Time.unscaledTime + FOCUS_GRACE_SECONDS;
             Unlock();
-
             orbit.FocusBlock(block);
         }
 
@@ -108,29 +105,6 @@ namespace OutlinerSpace
                 cachedOrbit = UnityEngine.Object.FindObjectOfType<MouseOrbit>();
             }
             return cachedOrbit;
-        }
-
-        private static bool IsPointerOverOutliner()
-        {
-            GameObject projectObj = UIController.CurrentProjectObject;
-            if (projectObj == null || !projectObj.activeInHierarchy) return false;
-            if (EventSystem.current == null) return false;
-
-            PointerEventData eventData = new PointerEventData(EventSystem.current);
-            eventData.position = Input.mousePosition;
-            raycastResults.Clear();
-            EventSystem.current.RaycastAll(eventData, raycastResults);
-
-            Transform root = projectObj.transform;
-            for (int i = 0; i < raycastResults.Count; i++)
-            {
-                GameObject hit = raycastResults[i].gameObject;
-                if (hit != null && hit.transform.IsChildOf(root))
-                {
-                    return true;
-                }
-            }
-            return false;
         }
     }
 }

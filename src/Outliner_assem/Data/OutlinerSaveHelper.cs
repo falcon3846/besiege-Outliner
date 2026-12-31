@@ -19,6 +19,11 @@ namespace OutlinerSpace
         private static int pendingWaitBlockFrames = 0;
         private static Guid lastObservedCoreGuid = Guid.Empty;
 
+        public static bool HasPendingAutoLoad
+        {
+            get { return pendingAutoLoad; }
+        }
+
         private class EmptySlotEntry
         {
             public int OriginalIndex;
