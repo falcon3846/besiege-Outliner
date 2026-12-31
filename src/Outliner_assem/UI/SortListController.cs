@@ -43,6 +43,11 @@ namespace OutlinerSpace
         private const string VIEWPORT_REL_PATH = "Viewport";
         private const string CONTENT_REL_PATH = "Viewport/Content";
 
+        private const string BLOCK_BUTTONS_PATH = "HUD/BottomBar/Align (Bottom Left)/BLOCK BUTTONS";
+        private const string BLOCK_BUTTONS_FALLBACK_PATH = "BottomBar/Align (Bottom Left)/BLOCK BUTTONS";
+        private const float CATEGORY_RETRY_INTERVAL = 0.5f;
+        private const int OTHER_CATEGORY_ORDER = 999;
+
         private const string ROOT_FILTER_KEY = "__root__";
         private const string PLACEHOLDER_OPTION_TEXT = "-";
         private const float BOTTOM_PADDING = 6f;
@@ -50,6 +55,12 @@ namespace OutlinerSpace
         private const float PARTIAL_SELECT_BLEND = 0.45f;
         private const float POSITION_ROUND_STEP = 0.1f;
         private const float DYNAMIC_CHECK_INTERVAL = 0.25f;
+
+        private class CategoryCacheEntry
+        {
+            public string Label;
+            public int SortOrder;
+        }
 
         private class LogicalItem
         {
@@ -68,9 +79,8 @@ namespace OutlinerSpace
             public float SortFloatValue;
             public string SortTextValue;
 
-            // フィルター用
-            public string CategoryLabel;
-            public int CategoryOrder;
+            // 分類・フィルター用
+            public List<CategoryCacheEntry> Categories;
             public string SkinKey;
             public string SkinLabel;
             public int SkinOrder;
@@ -144,6 +154,14 @@ namespace OutlinerSpace
 
         private static readonly Dictionary<string, bool> expandedStates = new Dictionary<string, bool>();
         private static readonly List<SubFilterOption> currentSubFilterOptions = new List<SubFilterOption>();
+
+        // ゲーム本体のパレットから構築したカテゴリキャッシュ（複数カテゴリ所属対応）
+        private static readonly Dictionary<int, List<CategoryCacheEntry>> categoryByBlockId =
+            new Dictionary<int, List<CategoryCacheEntry>>();
+        private static readonly Dictionary<string, int> categoryOrderByName = new Dictionary<string, int>();
+        private static bool categoryCacheLoaded = false;
+        private static bool loggedMissingBlockButtons = false;
+        private static float nextCategoryRetryTime = 0f;
 
         private static SortMode currentMode = SortMode.Placement;
         private static FilterMode currentFilterMode = FilterMode.None;
@@ -264,6 +282,11 @@ namespace OutlinerSpace
             viewportRect = null;
             contentRect = null;
             currentSubFilterOptions.Clear();
+            categoryByBlockId.Clear();
+            categoryOrderByName.Clear();
+            categoryCacheLoaded = false;
+            loggedMissingBlockButtons = false;
+            nextCategoryRetryTime = 0f;
             subFilterPlaceholderSet = false;
             lastSubOptionsSignature = 0;
             lastStructureSignature = 0;
@@ -460,11 +483,15 @@ namespace OutlinerSpace
             currentMode = ReadSelectedSortMode();
             currentFilterMode = ReadSelectedFilterMode();
 
+            bool needCategory = (currentMode == SortMode.Category || currentFilterMode == FilterMode.Category);
+            bool categoryJustLoaded = needCategory && EnsureCategoryCache();
+
             int structureSig = ListController.ComputeStructureSignature(blocks);
             int visVer = BlockVisibilityHelper.VisibilityVersion;
             int dataVer = OutlinerState.DataVersion;
 
             bool needRebuild = forceRebuild ||
+                               categoryJustLoaded ||
                                structureSig != lastStructureSignature ||
                                visVer != lastVisibilityVersion ||
                                currentMode != lastBuiltMode ||
@@ -530,7 +557,100 @@ namespace OutlinerSpace
             nextDynamicCheckTime = Time.unscaledTime + DYNAMIC_CHECK_INTERVAL;
             forceRebuild = false;
 
-            RebuildSortList(filteredItems, currentMode);
+            RebuildSortList(filteredItems, currentMode, currentFilterMode, selectedSubFilterKey);
+        }
+
+        private static bool EnsureCategoryCache()
+        {
+            if (categoryCacheLoaded) return false;
+            if (Time.unscaledTime < nextCategoryRetryTime) return false;
+
+            nextCategoryRetryTime = Time.unscaledTime + CATEGORY_RETRY_INTERVAL;
+
+            Transform blockButtonsT = UIController.FindHudObject(BLOCK_BUTTONS_PATH);
+            if (blockButtonsT == null)
+            {
+                blockButtonsT = UIController.FindHudObject(BLOCK_BUTTONS_FALLBACK_PATH);
+            }
+
+            if (blockButtonsT == null)
+            {
+                if (!loggedMissingBlockButtons)
+                {
+                    loggedMissingBlockButtons = true;
+                    ModConsole.Log("Outliner : '" + BLOCK_BUTTONS_PATH + "' が見つかりません。");
+                }
+                return false;
+            }
+
+            categoryByBlockId.Clear();
+            categoryOrderByName.Clear();
+
+            int tabOrder = 0;
+            for (int i = 0; i < blockButtonsT.childCount; i++)
+            {
+                Transform tabT = blockButtonsT.GetChild(i);
+                if (tabT == null || string.IsNullOrEmpty(tabT.name)) continue;
+
+                if (!tabT.name.StartsWith("t_", StringComparison.OrdinalIgnoreCase)) continue;
+
+                string label = tabT.name.Substring(2).Replace("_", " ").Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(label) || label == "blocks") continue;
+
+                int currentOrder;
+                if (!categoryOrderByName.TryGetValue(label, out currentOrder))
+                {
+                    currentOrder = tabOrder;
+                    categoryOrderByName.Add(label, currentOrder);
+                    tabOrder++;
+                }
+
+                BlockButtonControl[] buttons = tabT.GetComponentsInChildren<BlockButtonControl>(true);
+                if (buttons == null || buttons.Length == 0) continue;
+
+                for (int b = 0; b < buttons.Length; b++)
+                {
+                    BlockButtonControl btn = buttons[b];
+                    if (btn == null) continue;
+
+                    int blockId = btn.myIndex;
+                    if (blockId < 0) continue;
+
+                    RegisterCategoryForBlockId(blockId, label, currentOrder);
+                }
+            }
+
+            if (categoryByBlockId.Count == 0)
+            {
+                return false;
+            }
+
+            categoryCacheLoaded = true;
+            loggedMissingBlockButtons = false;
+            return true;
+        }
+
+        private static void RegisterCategoryForBlockId(int blockId, string label, int sortOrder)
+        {
+            List<CategoryCacheEntry> list;
+            if (!categoryByBlockId.TryGetValue(blockId, out list))
+            {
+                list = new List<CategoryCacheEntry>();
+                categoryByBlockId.Add(blockId, list);
+            }
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].Label == label)
+                {
+                    return;
+                }
+            }
+
+            CategoryCacheEntry entry = new CategoryCacheEntry();
+            entry.Label = label;
+            entry.SortOrder = sortOrder;
+            list.Add(entry);
         }
 
         private static void SyncSubFilterPlaceholder()
@@ -667,7 +787,11 @@ namespace OutlinerSpace
             }
         }
 
-        private static void RebuildSortList(List<LogicalItem> items, SortMode mode)
+        private static void RebuildSortList(
+            List<LogicalItem> items,
+            SortMode mode,
+            FilterMode filterMode,
+            string filterKey)
         {
             DestroyActiveRows();
 
@@ -685,7 +809,7 @@ namespace OutlinerSpace
             }
             else
             {
-                List<SortBucket> buckets = GroupIntoBuckets(items, mode);
+                List<SortBucket> buckets = GroupIntoBuckets(items, mode, filterMode, filterKey);
 
                 for (int i = 0; i < buckets.Count; i++)
                 {
@@ -1107,11 +1231,7 @@ namespace OutlinerSpace
 
                 if (needCategory)
                 {
-                    string catLabel;
-                    int catOrder;
-                    GetCategoryBucketInfo(rep, item.CleanName, out catLabel, out catOrder);
-                    item.CategoryLabel = catLabel;
-                    item.CategoryOrder = catOrder;
+                    item.Categories = GetCategoriesForBlock(rep);
                 }
 
                 if (needSkin)
@@ -1192,10 +1312,21 @@ namespace OutlinerSpace
                     break;
 
                 case SortMode.Category:
-                    item.BucketKey = "cat_" + item.CategoryLabel;
-                    item.BucketLabel = item.CategoryLabel;
-                    item.SortGroupOrder = item.CategoryOrder;
-                    item.SortTextValue = item.CategoryLabel;
+                    if (item.Categories != null && item.Categories.Count > 0)
+                    {
+                        CategoryCacheEntry firstCat = item.Categories[0];
+                        item.BucketKey = "cat_" + firstCat.Label;
+                        item.BucketLabel = firstCat.Label;
+                        item.SortGroupOrder = firstCat.SortOrder;
+                        item.SortTextValue = firstCat.Label;
+                    }
+                    else
+                    {
+                        item.BucketKey = "cat_other";
+                        item.BucketLabel = "other";
+                        item.SortGroupOrder = OTHER_CATEGORY_ORDER;
+                        item.SortTextValue = "other";
+                    }
                     break;
 
                 case SortMode.Skin:
@@ -1370,7 +1501,14 @@ namespace OutlinerSpace
                 LogicalItem item = items[i];
                 if (filterMode == FilterMode.Category)
                 {
-                    AddOrIncrementOption(map, options, "cat_" + item.CategoryLabel, item.CategoryLabel, item.CategoryOrder);
+                    if (item.Categories != null)
+                    {
+                        for (int c = 0; c < item.Categories.Count; c++)
+                        {
+                            CategoryCacheEntry cat = item.Categories[c];
+                            AddOrIncrementOption(map, options, "cat_" + cat.Label, cat.Label, cat.SortOrder);
+                        }
+                    }
                 }
                 else if (filterMode == FilterMode.Name)
                 {
@@ -1474,7 +1612,15 @@ namespace OutlinerSpace
             switch (filterMode)
             {
                 case FilterMode.Category:
-                    return ("cat_" + item.CategoryLabel) == filterKey;
+                    if (item.Categories == null) return false;
+                    for (int c = 0; c < item.Categories.Count; c++)
+                    {
+                        if (("cat_" + item.Categories[c].Label) == filterKey)
+                        {
+                            return true;
+                        }
+                    }
+                    return false;
 
                 case FilterMode.Name:
                     return ("name_" + item.CleanName.ToLowerInvariant()) == filterKey;
@@ -1581,7 +1727,6 @@ namespace OutlinerSpace
                 0
             );
 
-            // 孤立フォルダが万一残っていた場合も末尾に補完
             for (int i = 0; i < folders.Count; i++)
             {
                 OutlinerFolderData f = folders[i];
@@ -1609,7 +1754,6 @@ namespace OutlinerSpace
                 ancestorStack.RemoveAt(ancestorStack.Count - 1);
             }
 
-            // 各フォルダの DescendantGuids を ancestorFoldersByGuid から集計
             Dictionary<string, FolderTreeEntry> entryMap = new Dictionary<string, FolderTreeEntry>();
             for (int i = 0; i < orderedFolders.Count; i++)
             {
@@ -1733,7 +1877,11 @@ namespace OutlinerSpace
             item.SortTextValue = valueText;
         }
 
-        private static List<SortBucket> GroupIntoBuckets(List<LogicalItem> items, SortMode mode)
+        private static List<SortBucket> GroupIntoBuckets(
+            List<LogicalItem> items,
+            SortMode mode,
+            FilterMode filterMode,
+            string filterKey)
         {
             List<SortBucket> buckets = new List<SortBucket>();
             Dictionary<string, SortBucket> map = new Dictionary<string, SortBucket>();
@@ -1741,20 +1889,44 @@ namespace OutlinerSpace
             for (int i = 0; i < items.Count; i++)
             {
                 LogicalItem item = items[i];
-                SortBucket bucket;
-                if (!map.TryGetValue(item.BucketKey, out bucket))
+
+                if (mode == SortMode.Category)
                 {
-                    bucket = new SortBucket();
-                    bucket.BucketKey = item.BucketKey;
-                    bucket.DisplayName = item.BucketLabel;
-                    bucket.SortGroupOrder = item.SortGroupOrder;
-                    bucket.SortIntValue = item.SortIntValue;
-                    bucket.SortFloatValue = item.SortFloatValue;
-                    bucket.SortTextValue = item.SortTextValue;
-                    map.Add(item.BucketKey, bucket);
-                    buckets.Add(bucket);
+                    if (item.Categories == null || item.Categories.Count == 0) continue;
+
+                    bool restrictToFiltered = (filterMode == FilterMode.Category && !string.IsNullOrEmpty(filterKey));
+                    for (int c = 0; c < item.Categories.Count; c++)
+                    {
+                        CategoryCacheEntry cat = item.Categories[c];
+                        string bucketKey = "cat_" + cat.Label;
+                        if (restrictToFiltered && bucketKey != filterKey) continue;
+
+                        AddItemToBucket(
+                            map,
+                            buckets,
+                            bucketKey,
+                            cat.Label,
+                            cat.SortOrder,
+                            0,
+                            0f,
+                            cat.Label,
+                            item
+                        );
+                    }
+                    continue;
                 }
-                bucket.Items.Add(item);
+
+                AddItemToBucket(
+                    map,
+                    buckets,
+                    item.BucketKey,
+                    item.BucketLabel,
+                    item.SortGroupOrder,
+                    item.SortIntValue,
+                    item.SortFloatValue,
+                    item.SortTextValue,
+                    item
+                );
             }
 
             // 安定挿入ソート
@@ -1771,6 +1943,33 @@ namespace OutlinerSpace
             }
 
             return buckets;
+        }
+
+        private static void AddItemToBucket(
+            Dictionary<string, SortBucket> map,
+            List<SortBucket> buckets,
+            string bucketKey,
+            string displayName,
+            int sortGroupOrder,
+            int sortIntValue,
+            float sortFloatValue,
+            string sortTextValue,
+            LogicalItem item)
+        {
+            SortBucket bucket;
+            if (!map.TryGetValue(bucketKey, out bucket))
+            {
+                bucket = new SortBucket();
+                bucket.BucketKey = bucketKey;
+                bucket.DisplayName = displayName;
+                bucket.SortGroupOrder = sortGroupOrder;
+                bucket.SortIntValue = sortIntValue;
+                bucket.SortFloatValue = sortFloatValue;
+                bucket.SortTextValue = sortTextValue;
+                map.Add(bucketKey, bucket);
+                buckets.Add(bucket);
+            }
+            bucket.Items.Add(item);
         }
 
         private static int CompareBuckets(SortBucket a, SortBucket b, SortMode mode)
@@ -1792,126 +1991,55 @@ namespace OutlinerSpace
             return string.Compare(a.SortTextValue, b.SortTextValue, StringComparison.OrdinalIgnoreCase);
         }
 
-        private static void GetCategoryBucketInfo(
-            BlockBehaviour rep,
-            string cleanName,
-            out string label,
-            out int sortOrder)
+        private static List<CategoryCacheEntry> GetCategoriesForBlock(BlockBehaviour rep)
         {
-            if (rep != null && rep.Prefab != null)
+            List<CategoryCacheEntry> result = new List<CategoryCacheEntry>();
+            if (rep != null)
             {
-                BlockType type = rep.Prefab.Type;
-                if (type == BlockType.Pin ||
-                    type == BlockType.Brace ||
-                    type == BlockType.BuildNode ||
-                    type == BlockType.BuildEdge ||
-                    type == BlockType.BuildSurface)
+                List<CategoryCacheEntry> cached;
+                if (categoryByBlockId.TryGetValue(rep.BlockID, out cached) && cached != null && cached.Count > 0)
                 {
-                    label = "basic";
-                    sortOrder = 0;
-                    return;
+                    for (int i = 0; i < cached.Count; i++)
+                    {
+                        result.Add(cached[i]);
+                    }
+                    return result;
                 }
-                if (type == BlockType.Sensor)
+
+                // パレットのボタン ID に含まれない特殊ブロックの最小フォールバック
+                if (rep.BlockID == 0)
                 {
-                    label = "automation";
-                    sortOrder = 5;
-                    return;
+                    result.Add(CreateBasicFallbackCategory());
+                    return result;
                 }
-                if (type == BlockType.Booster)
+
+                if (rep.Prefab != null)
                 {
-                    label = "flight";
-                    sortOrder = 4;
-                    return;
+                    BlockType type = rep.Prefab.Type;
+                    if (type == BlockType.BuildNode ||
+                        type == BlockType.BuildEdge ||
+                        type == BlockType.BuildSurface)
+                    {
+                        result.Add(CreateBasicFallbackCategory());
+                        return result;
+                    }
                 }
             }
 
-            string lower = (cleanName != null) ? cleanName.ToLowerInvariant() : "";
+            CategoryCacheEntry other = new CategoryCacheEntry();
+            other.Label = "other";
+            other.SortOrder = OTHER_CATEGORY_ORDER;
+            result.Add(other);
+            return result;
+        }
 
-            if (lower.Contains("watercannon") || lower.Contains("rudder") ||
-                lower.Contains("harpoon") || lower.Contains("float") ||
-                lower.Contains("buoy") || lower.Contains("anchor") ||
-                lower.Contains("sail") || lower.Contains("oar"))
-            {
-                label = "water";
-                sortOrder = 7;
-                return;
-            }
-
-            if (lower.Contains("woodenpanel") || lower.Contains("metalplate") ||
-                lower.Contains("armor") || lower.Contains("armour") ||
-                lower.Contains("plow") || lower.Contains("halfpipe") ||
-                lower.Contains("shield"))
-            {
-                label = "armour";
-                sortOrder = 6;
-                return;
-            }
-
-            if (lower.Contains("sensor") || lower.Contains("timer") ||
-                lower.Contains("logic") || lower.Contains("altimeter") ||
-                lower.Contains("speedometer") || lower.Contains("anglometer") ||
-                lower.Contains("gate"))
-            {
-                label = "automation";
-                sortOrder = 5;
-                return;
-            }
-
-            if (lower.Contains("flying") || lower.Contains("propeller") ||
-                lower.Contains("wing") || lower.Contains("balloon") ||
-                lower.Contains("flap") || lower.Contains("booster"))
-            {
-                label = "flight";
-                sortOrder = 4;
-                return;
-            }
-
-            if (lower.Contains("cannon") || lower.Contains("shrapnel") ||
-                lower.Contains("crossbow") || lower.Contains("flamethrower") ||
-                lower.Contains("bomb") || lower.Contains("grenade") ||
-                lower.Contains("spike") || lower.Contains("saw") ||
-                lower.Contains("blade") || lower.Contains("boulder") ||
-                lower.Contains("torch") || lower.Contains("rocket") ||
-                lower.Contains("firework") || lower.Contains("drill"))
-            {
-                label = "weaponry";
-                sortOrder = 3;
-                return;
-            }
-
-            if (lower.Contains("wheel") || lower.Contains("cog") ||
-                lower.Contains("steering") || lower.Contains("track"))
-            {
-                label = "locomotion";
-                sortOrder = 1;
-                return;
-            }
-
-            if (lower.Contains("swivel") || lower.Contains("hinge") ||
-                lower.Contains("spinning") || lower.Contains("piston") ||
-                lower.Contains("suspension") || lower.Contains("spring") ||
-                lower.Contains("winch") || lower.Contains("rope") ||
-                lower.Contains("decoupler") || lower.Contains("grabber") ||
-                lower.Contains("slider"))
-            {
-                label = "mechanical";
-                sortOrder = 2;
-                return;
-            }
-
-            if (lower.Contains("starting") || lower.Contains("wooden") ||
-                lower.Contains("log") || lower.Contains("ballast") ||
-                lower.Contains("brace") || lower.Contains("pin") ||
-                lower.Contains("buildsurface") || lower.Contains("buildnode") ||
-                lower.Contains("buildedge"))
-            {
-                label = "basic";
-                sortOrder = 0;
-                return;
-            }
-
-            label = "other";
-            sortOrder = 8;
+        private static CategoryCacheEntry CreateBasicFallbackCategory()
+        {
+            int basicOrder;
+            CategoryCacheEntry entry = new CategoryCacheEntry();
+            entry.Label = "basic";
+            entry.SortOrder = categoryOrderByName.TryGetValue("basic", out basicOrder) ? basicOrder : 0;
+            return entry;
         }
 
         private static void GetSkinBucketInfo(

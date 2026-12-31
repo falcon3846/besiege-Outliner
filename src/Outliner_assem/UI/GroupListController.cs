@@ -582,6 +582,7 @@ namespace OutlinerSpace
             Guid anchorGuid = dropAnchorGuid;
             bool insertAfter = dropInsertAfter;
             bool expandTarget = dropIntoGroup;
+            bool isAddMode = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
             List<string> groupIdsCopy = new List<string>(draggedGroupIds);
             List<Guid> blockGuidsCopy = new List<Guid>(draggedBlockGuids);
 
@@ -589,9 +590,28 @@ namespace OutlinerSpace
 
             if (!shouldCommit) return;
 
-            bool changed = wasGroupDrag
-                ? OutlinerState.ReorderUserGroups(groupIdsCopy, targetGroupIdx)
-                : OutlinerState.MoveBlocksInGroups(blockGuidsCopy, sourceId, targetId, anchorGuid, insertAfter, expandTarget);
+            bool changed;
+            if (wasGroupDrag)
+            {
+                changed = OutlinerState.ReorderUserGroups(groupIdsCopy, targetGroupIdx);
+            }
+            else
+            {
+                if (isAddMode && targetId == OutlinerState.UNGROUPED_GROUP_ID)
+                {
+                    return;
+                }
+
+                string effectiveSourceId = isAddMode ? "" : sourceId;
+                changed = OutlinerState.MoveBlocksInGroups(
+                    blockGuidsCopy,
+                    effectiveSourceId,
+                    targetId,
+                    anchorGuid,
+                    insertAfter,
+                    expandTarget
+                );
+            }
 
             if (changed)
             {
