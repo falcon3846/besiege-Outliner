@@ -34,6 +34,7 @@ namespace OutlinerSpace
 
             if (TabController.CurrentTab == TabType.Hierarchy)
             {
+                HierarchyActionController.Tick();
                 ListController.Tick();
             }
             else if (TabController.CurrentTab == TabType.Group)
