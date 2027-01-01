@@ -256,6 +256,7 @@ namespace OutlinerSpace
             contentRect = contentTransform.GetComponent<RectTransform>();
             if (contentRect == null) return;
 
+            ElementTemplates.ConfigureScrollViewLayout(svTransform, viewportRect, contentRect);
             contentRect.pivot = new Vector2(contentRect.pivot.x, 1f);
             ElementTemplates.DestroyAllChildren(contentRect);
             scrollBackdrop = ElementTemplates.InstantiateScrollBackdrop(contentRect, "ScrollBackdrop");
@@ -556,7 +557,7 @@ namespace OutlinerSpace
 
         private static void RefreshIfNeeded(Machine machine, List<BlockBehaviour> blocks)
         {
-            Machine activeMachine = (machine != null) ? machine : Machine.Active();
+            Machine activeMachine = (machine != null) ? machine : Mod.GetLocalMachine();
             if (activeMachine == null) return;
 
             List<BlockBehaviour> sourceBlocks = (blocks != null) ? blocks : activeMachine.BuildingBlocks;

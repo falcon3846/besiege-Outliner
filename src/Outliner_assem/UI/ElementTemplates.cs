@@ -1,4 +1,4 @@
-using System;
+ï»¿using System;
 using System.Collections.Generic;
 using System.Text;
 using Modding;
@@ -94,7 +94,7 @@ namespace OutlinerSpace
             Transform containerT = FindContainerTab(projectRoot);
             if (containerT == null)
             {
-                ModConsole.Log("Outliner : 'ContainerTab' ‚ªŒ©‚Â‚©‚è‚Ü‚¹‚ñB");
+                ModConsole.Log("Outliner : 'ContainerTab' ãŒè¦‹ã¤ã‹ã‚Šã¾ã›ã‚“ã€‚");
                 return;
             }
             containerTabObject = containerT.gameObject;
@@ -109,17 +109,17 @@ namespace OutlinerSpace
 
             if (blockTemplate == null)
             {
-                ModConsole.Log("Outliner : ContainerTab “à‚É '" + BLOCK_TEMPLATE_NAME + "' ‚ªŒ©‚Â‚©‚è‚Ü‚¹‚ñB");
+                ModConsole.Log("Outliner : ContainerTab å†…ã« '" + BLOCK_TEMPLATE_NAME + "' ãŒè¦‹ã¤ã‹ã‚Šã¾ã›ã‚“ã€‚");
             }
             if (fileTemplate == null)
             {
-                ModConsole.Log("Outliner : ContainerTab “à‚É '" + FILE_TEMPLATE_NAME + "' ‚ªŒ©‚Â‚©‚è‚Ü‚¹‚ñB");
+                ModConsole.Log("Outliner : ContainerTab å†…ã« '" + FILE_TEMPLATE_NAME + "' ãŒè¦‹ã¤ã‹ã‚Šã¾ã›ã‚“ã€‚");
             }
 
             CaptureMetrics();
             ValidateFileExpandButton();
 
-            // ƒeƒ“ƒvƒŒ[ƒg–{‘Ì‚Æ ContainerTab ‚ğ”ñ•\¦‚É‚µ‚Ä•¡»Œ³‚Æ‚µ‚Ä•Û‚·‚é
+            // ãƒ†ãƒ³ãƒ—ãƒ¬ãƒ¼ãƒˆæœ¬ä½“ã¨ ContainerTab ã‚’éè¡¨ç¤ºã«ã—ã¦è¤‡è£½å…ƒã¨ã—ã¦ä¿æŒã™ã‚‹
             if (blockTemplate != null) blockTemplate.SetActive(false);
             if (fileTemplate != null) fileTemplate.SetActive(false);
             if (panelTemplate != null) panelTemplate.SetActive(false);
@@ -139,7 +139,7 @@ namespace OutlinerSpace
         }
 
         /// <summary>
-        /// Content ”z‰º‚Éc‚Á‚Ä‚¢‚éŠù‘¶siUIFactory •Û‘¶‚Ì¬“ü‚âŒÇ—§sj‚ğ‘|œ‚·‚é
+        /// Content é…ä¸‹ã«æ®‹ã£ã¦ã„ã‚‹æ—¢å­˜è¡Œï¼ˆUIFactory ä¿å­˜æ™‚ã®æ··å…¥ã‚„å­¤ç«‹è¡Œï¼‰ã‚’æƒé™¤ã™ã‚‹
         /// </summary>
         public static void DestroyAllChildren(Transform parent)
         {
@@ -157,7 +157,7 @@ namespace OutlinerSpace
                     continue;
                 }
 
-                // Destroy ‚ÍƒtƒŒ[ƒ€––”ö‚Ü‚Å’x‰„‚·‚é‚½‚ßAæ‚É”ñƒAƒNƒeƒBƒu‰»‚µ‚Ä“ñd•`‰æ‚ğ–h‚®
+                // Destroy ã¯ãƒ•ãƒ¬ãƒ¼ãƒ æœ«å°¾ã¾ã§é…å»¶ã™ã‚‹ãŸã‚ã€å…ˆã«éã‚¢ã‚¯ãƒ†ã‚£ãƒ–åŒ–ã—ã¦äºŒé‡æç”»ã‚’é˜²ã
                 childObj.SetActive(false);
                 UnityEngine.Object.Destroy(childObj);
             }
@@ -190,7 +190,7 @@ namespace OutlinerSpace
             obj.transform.SetAsFirstSibling();
             obj.SetActive(true);
 
-            // Content ‚ÌƒTƒCƒY•Ï‰»‚É©“®‚Å’Ç]‚³‚¹‚é
+            // Content ã®ã‚µã‚¤ã‚ºå¤‰åŒ–ã«è‡ªå‹•ã§è¿½å¾“ã•ã›ã‚‹
             RectTransform rt = obj.GetComponent<RectTransform>();
             if (rt != null)
             {
@@ -305,8 +305,77 @@ namespace OutlinerSpace
             return FALLBACK_MIN_CONTENT_HEIGHT;
         }
 
+        /// <summary>
+        /// ScrollRect ã®è‡ªå‹•ãƒªã‚µã‚¤ã‚ºã«ã‚ˆã‚‹ Viewport ã‚ºãƒ¬ã‚’æ­¢ã‚ã€å·¦ã‚¹ã‚¯ãƒ­ãƒ¼ãƒ«ãƒãƒ¼ï¼‹Viewportï¼‹Content ã‚’æ•´åˆ—ã™ã‚‹
+        /// </summary>
+        public static void ConfigureScrollViewLayout(
+            Transform scrollViewTransform,
+            RectTransform viewportRect,
+            RectTransform contentRect)
+        {
+            if (scrollViewTransform == null) return;
+
+            ScrollRect sr = scrollViewTransform.GetComponent<ScrollRect>();
+            float barWidth = 0f;
+
+            if (sr != null)
+            {
+                sr.horizontal = false;
+                sr.horizontalScrollbarVisibility = ScrollRect.ScrollbarVisibility.Permanent;
+
+                // æ¨ªã‚¹ã‚¯ãƒ­ãƒ¼ãƒ«ãƒãƒ¼ãŒã‚ã‚Œã°åˆ‡ã‚Šé›¢ã—ã¦éè¡¨ç¤ºã«ã™ã‚‹
+                if (sr.horizontalScrollbar != null)
+                {
+                    sr.horizontalScrollbar.gameObject.SetActive(false);
+                    sr.horizontalScrollbar = null;
+                }
+
+                // AutoHideAndExpandViewport ã‚’è§£é™¤ã—ã¦ Viewport ã®å‹æ‰‹ãªä¼¸ç¸®ã‚’é˜²ã
+                // ï¼ˆã‚¹ã‚¯ãƒ­ãƒ¼ãƒ«ä¸è¦æ™‚ã‚‚ãƒãƒ¼ã‚’å¸¸æ™‚å‡ºã—ãŸã„å ´åˆã¯ Permanent ã«å¤‰æ›´ï¼‰
+                sr.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
+                sr.verticalScrollbarSpacing = 0f;
+
+                if (sr.verticalScrollbar != null)
+                {
+                    RectTransform barRt = sr.verticalScrollbar.GetComponent<RectTransform>();
+                    if (barRt != null)
+                    {
+                        float currentW = (barRt.sizeDelta.x > 1f) ? barRt.sizeDelta.x : barRt.rect.width;
+                        barWidth = (currentW > 1f && currentW <= 30f) ? currentW : 8f;
+
+                        barRt.anchorMin = new Vector2(0f, 0f);
+                        barRt.anchorMax = new Vector2(0f, 1f);
+                        barRt.pivot = new Vector2(0f, 0.5f);
+                        barRt.anchoredPosition = Vector2.zero;
+                        barRt.sizeDelta = new Vector2(barWidth, 0f);
+                    }
+                }
+            }
+
+            // Viewport ã‚’ã€Œå·¦ã‚¹ã‚¯ãƒ­ãƒ¼ãƒ«ãƒãƒ¼ã®å³éš£ã€œScrollView å³ç«¯ãƒ”ãƒƒã‚¿ãƒªã€ã«æƒãˆã‚‹
+            if (viewportRect != null)
+            {
+                float leftMargin = (barWidth > 0f) ? (barWidth + 2f) : 0f;
+                viewportRect.anchorMin = Vector2.zero;
+                viewportRect.anchorMax = Vector2.one;
+                viewportRect.pivot = new Vector2(0f, 1f);
+                viewportRect.offsetMin = new Vector2(leftMargin, 0f);
+                viewportRect.offsetMax = Vector2.zero;
+            }
+
+            // Content ã®æ¨ªå¹…ã‚’ Viewport ã«ãƒ”ãƒƒã‚¿ãƒªåˆã‚ã›ã‚‹
+            if (contentRect != null)
+            {
+                contentRect.anchorMin = new Vector2(0f, 1f);
+                contentRect.anchorMax = new Vector2(1f, 1f);
+                contentRect.pivot = new Vector2(0.5f, 1f);
+                contentRect.anchoredPosition = new Vector2(0f, contentRect.anchoredPosition.y);
+                contentRect.sizeDelta = new Vector2(0f, contentRect.sizeDelta.y);
+            }
+        }
+
         // ------------------------------------------------------------------
-        // ‹¤’Ê UI ƒwƒ‹ƒp[iŠeƒ^ƒuEƒRƒ“ƒgƒ[ƒ‰[‹¤—pj
+        // å…±é€š UI ãƒ˜ãƒ«ãƒ‘ãƒ¼ï¼ˆå„ã‚¿ãƒ–ãƒ»ã‚³ãƒ³ãƒˆãƒ­ãƒ¼ãƒ©ãƒ¼å…±ç”¨ï¼‰
         // ------------------------------------------------------------------
 
         public static void DisableNavigation(Selectable selectable)
@@ -475,7 +544,7 @@ namespace OutlinerSpace
         }
 
         /// <summary>
-        /// ƒuƒƒbƒNs‚Ì‘I‘ğE”ñ•\¦ƒrƒWƒ…ƒAƒ‹‚ğXV‚·‚éB‘ã•\ƒuƒƒbƒN‚ª”jŠü‚³‚ê‚Ä‚¢‚½‚ç false ‚ğ•Ô‚·B
+        /// ãƒ–ãƒ­ãƒƒã‚¯è¡Œã®é¸æŠãƒ»éè¡¨ç¤ºãƒ“ã‚¸ãƒ¥ã‚¢ãƒ«ã‚’æ›´æ–°ã™ã‚‹ã€‚ä»£è¡¨ãƒ–ãƒ­ãƒƒã‚¯ãŒç ´æ£„ã•ã‚Œã¦ã„ãŸã‚‰ false ã‚’è¿”ã™ã€‚
         /// </summary>
         public static bool UpdateBlockRowVisual(
             List<BlockBehaviour> group,
@@ -517,8 +586,8 @@ namespace OutlinerSpace
         }
 
         /// <summary>
-        /// ƒtƒHƒ‹ƒ_^ƒOƒ‹[ƒv^ƒ\[ƒgŒ©o‚µs‚Ì‘I‘ğE”ñ•\¦EƒhƒƒbƒvæƒrƒWƒ…ƒAƒ‹‚ğXV‚·‚éB
-        /// ”z‰ºƒuƒƒbƒN‚É”jŠüÏ‚İQÆ‚ª¬‚´‚Á‚Ä‚¢‚½‚ç false ‚ğ•Ô‚·B
+        /// ãƒ•ã‚©ãƒ«ãƒ€ï¼ã‚°ãƒ«ãƒ¼ãƒ—ï¼ã‚½ãƒ¼ãƒˆè¦‹å‡ºã—è¡Œã®é¸æŠãƒ»éè¡¨ç¤ºãƒ»ãƒ‰ãƒ­ãƒƒãƒ—å…ˆãƒ“ã‚¸ãƒ¥ã‚¢ãƒ«ã‚’æ›´æ–°ã™ã‚‹ã€‚
+        /// é…ä¸‹ãƒ–ãƒ­ãƒƒã‚¯ã«ç ´æ£„æ¸ˆã¿å‚ç…§ãŒæ··ã–ã£ã¦ã„ãŸã‚‰ false ã‚’è¿”ã™ã€‚
         /// </summary>
         public static bool UpdateContainerHeaderVisual(
             List<List<BlockBehaviour>> memberEntries,
@@ -603,7 +672,7 @@ namespace OutlinerSpace
         }
 
         // ------------------------------------------------------------------
-        // “à•”ˆ—
+        // å†…éƒ¨å‡¦ç†
         // ------------------------------------------------------------------
 
         private static GameObject InstantiateTemplate(GameObject template, Transform parent, string rowName)
@@ -705,11 +774,11 @@ namespace OutlinerSpace
 
             float h = (rt.sizeDelta.y > 1f) ? rt.sizeDelta.y : rt.rect.height;
             m.Height = (h > 1f) ? h : FALLBACK_ROW_HEIGHT;
-            m.AnchorMinX = rt.anchorMin.x;
-            m.AnchorMaxX = rt.anchorMax.x;
-            m.PivotX = rt.pivot.x;
-            m.SizeDeltaX = rt.sizeDelta.x;
-            m.AnchoredX = rt.anchoredPosition.x;
+            m.AnchorMinX = 0f;
+            m.AnchorMaxX = 1f;
+            m.PivotX = 0.5f;
+            m.SizeDeltaX = -4f;
+            m.AnchoredX = 0f;
             m.HasTopAnchor = Mathf.Approximately(rt.anchorMin.y, 1f) && Mathf.Approximately(rt.anchorMax.y, 1f);
             m.TopOffset = m.HasTopAnchor
                 ? (-rt.anchoredPosition.y - (1f - rt.pivot.y) * m.Height)
@@ -739,21 +808,21 @@ namespace OutlinerSpace
             if (expandBtnT == null)
             {
                 ModConsole.Log(
-                    "Outliner : ElementFile “à‚ÉŠJ•Â—pƒ{ƒ^ƒ“‚ªŒ©‚Â‚©‚è‚Ü‚¹‚ñB" +
-                    "’¼‰º‚Ìq: " + ListDirectChildNames(fileTemplate.transform)
+                    "Outliner : ElementFile å†…ã«é–‹é–‰ç”¨ãƒœã‚¿ãƒ³ãŒè¦‹ã¤ã‹ã‚Šã¾ã›ã‚“ã€‚" +
+                    "ç›´ä¸‹ã®å­: " + ListDirectChildNames(fileTemplate.transform)
                 );
                 return;
             }
 
             if (expandBtnT.GetComponent<Button>() == null)
             {
-                ModConsole.Log("Outliner : ElementFile/" + expandBtnT.name + " ‚É Button ƒRƒ“ƒ|[ƒlƒ“ƒg‚ª‚ ‚è‚Ü‚¹‚ñB");
+                ModConsole.Log("Outliner : ElementFile/" + expandBtnT.name + " ã« Button ã‚³ãƒ³ãƒãƒ¼ãƒãƒ³ãƒˆãŒã‚ã‚Šã¾ã›ã‚“ã€‚");
             }
         }
 
         private static string ListDirectChildNames(Transform parent)
         {
-            if (parent == null || parent.childCount == 0) return "(‚È‚µ)";
+            if (parent == null || parent.childCount == 0) return "(ãªã—)";
 
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < parent.childCount; i++)

@@ -132,7 +132,7 @@ namespace OutlinerSpace
 
         private static void OnAddGroupClicked()
         {
-            if (StatMaster.levelSimulating) return;
+            if (!Mod.IsEditingAvailable()) return;
             if (!Mod.CanUseMod()) return;
 
             List<Guid> selectedRepGuids = BlockSelectionHelper.GetSelectedLogicalRepGuids();
@@ -146,7 +146,7 @@ namespace OutlinerSpace
 
         private static void OnRenameGroupClicked()
         {
-            if (StatMaster.levelSimulating) return;
+            if (!Mod.IsEditingAvailable()) return;
             if (!Mod.CanUseMod()) return;
 
             string targetGroupId = BlockSelectionHelper.LastSelectedUserGroupId;
@@ -174,7 +174,7 @@ namespace OutlinerSpace
 
         private static void OnDeleteGroupClicked()
         {
-            if (StatMaster.levelSimulating) return;
+            if (!Mod.IsEditingAvailable()) return;
             if (!Mod.CanUseMod()) return;
 
             List<string> targetGroupIds = BlockSelectionHelper.GetSelectedUserGroupIds();
@@ -196,7 +196,7 @@ namespace OutlinerSpace
             List<BlockBehaviour> sourceBlocks = blocks;
             if (sourceBlocks == null)
             {
-                Machine machine = Machine.Active();
+                Machine machine = Mod.GetLocalMachine();
                 sourceBlocks = (machine != null) ? machine.BuildingBlocks : null;
             }
 

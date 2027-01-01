@@ -5,23 +5,40 @@ namespace OutlinerSpace
 {
     public class OutlinerController : MonoBehaviour
     {
-        private const float OPEN_BLOCKS_POLL_INTERVAL = 0.15f;
-        private const float CLOSED_BLOCKS_POLL_INTERVAL = 0.40f;
+        private const float OPEN_BLOCKS_POLL_INTERVAL = 0.50f;
+        private const float CLOSED_BLOCKS_POLL_INTERVAL = 1.00f;
 
         private static Machine lastPolledMachine = null;
         private static float nextBlocksPollTime = 0f;
+        private static bool pendingEventRefresh = false;
+        private static int eventRefreshDelayFrames = 0;
+
+        public static void NotifyMachineBlocksChanged(bool deferOneFrame)
+        {
+            if (!pendingEventRefresh)
+            {
+                pendingEventRefresh = true;
+                eventRefreshDelayFrames = deferOneFrame ? 1 : 0;
+            }
+            else if (deferOneFrame && eventRefreshDelayFrames < 1)
+            {
+                eventRefreshDelayFrames = 1;
+            }
+        }
 
         private void Update()
         {
             if (Mod.SceneNotPlayable()) return;
 
-            bool isEditing = !StatMaster.levelSimulating;
+            bool isEditing = Mod.IsEditingAvailable();
             UIController.SetProjectVisible(isEditing);
 
             if (!isEditing)
             {
                 lastPolledMachine = null;
                 nextBlocksPollTime = 0f;
+                pendingEventRefresh = false;
+                eventRefreshDelayFrames = 0;
                 CameraHelper.Unlock();
                 RenameWindowController.Close();
                 return;
@@ -30,17 +47,39 @@ namespace OutlinerSpace
             UIController.UpdateInputBlocking();
             CameraHelper.Tick();
 
+            // Undo / Redo 操作時はイベント非発火ケースでも即座に追従させる
+            if ((Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl)) &&
+                (Input.GetKeyDown(KeyCode.Z) || Input.GetKeyDown(KeyCode.Y)))
+            {
+                NotifyMachineBlocksChanged(true);
+            }
+
+            bool eventTriggered = false;
+            if (pendingEventRefresh)
+            {
+                if (eventRefreshDelayFrames > 0)
+                {
+                    eventRefreshDelayFrames--;
+                }
+                else
+                {
+                    pendingEventRefresh = false;
+                    eventTriggered = true;
+                }
+            }
+
             Machine activeMachine = null;
             List<BlockBehaviour> activeBlocks = null;
             if (Mod.CanUseMod())
             {
                 BlockSelectionHelper.SyncExternalSelection();
 
-                activeMachine = Machine.Active();
+                activeMachine = Mod.GetLocalMachine();
                 if (activeMachine != null)
                 {
                     bool panelOpen = UIController.IsMainPanelOpen;
                     bool needImmediate =
+                        eventTriggered ||
                         activeMachine != lastPolledMachine ||
                         OutlinerSaveHelper.HasPendingAutoLoad ||
                         (panelOpen && (GroupActionController.NeedsBlockRefresh || ActiveTabNeedsImmediateRefresh()));
@@ -51,6 +90,10 @@ namespace OutlinerSpace
                         lastPolledMachine = activeMachine;
                         nextBlocksPollTime = Time.unscaledTime + (panelOpen ? OPEN_BLOCKS_POLL_INTERVAL : CLOSED_BLOCKS_POLL_INTERVAL);
                     }
+                }
+                else
+                {
+                    lastPolledMachine = null;
                 }
 
                 if (activeMachine != null && activeBlocks != null)

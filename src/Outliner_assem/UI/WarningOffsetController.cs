@@ -81,7 +81,7 @@ namespace OutlinerSpace
             GameObject projectObj = UIController.CurrentProjectObject;
 
             // Outliner 自体が非表示（シミュレーション中等）なら元のバニラ位置へ戻す
-            if (projectObj == null || !projectObj.activeInHierarchy || StatMaster.levelSimulating)
+            if (projectObj == null || !projectObj.activeInHierarchy || !Mod.IsEditingAvailable())
             {
                 return Vector3.zero;
             }

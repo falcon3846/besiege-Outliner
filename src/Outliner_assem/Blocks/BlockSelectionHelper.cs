@@ -357,7 +357,7 @@ namespace OutlinerSpace
 
         public static List<Guid> GetSelectedLogicalRepGuids()
         {
-            Machine machine = Machine.Active();
+            Machine machine = Mod.GetLocalMachine();
             if (machine == null || machine.BuildingBlocks == null)
             {
                 return new List<Guid>();
@@ -471,7 +471,7 @@ namespace OutlinerSpace
 
         public static int SelectBlocks(List<BlockBehaviour> targets)
         {
-            if (StatMaster.levelSimulating) return 0;
+            if (!Mod.IsEditingAvailable()) return 0;
             if (AdvancedBlockEditor.Instance == null || AdvancedBlockEditor.Instance.selectionController == null)
             {
                 return 0;
@@ -559,7 +559,7 @@ namespace OutlinerSpace
 
         public static void HandleHierarchyListClick(int clickedIndex, List<HierarchySelectableRow> rows)
         {
-            if (StatMaster.levelSimulating) return;
+            if (!Mod.IsEditingAvailable()) return;
             if (rows == null || clickedIndex < 0 || clickedIndex >= rows.Count) return;
 
             HierarchySelectableRow clicked = rows[clickedIndex];
@@ -790,7 +790,7 @@ namespace OutlinerSpace
 
         public static void HandleGroupListClick(int clickedIndex, List<OutlinerSelectableRow> rows)
         {
-            if (StatMaster.levelSimulating) return;
+            if (!Mod.IsEditingAvailable()) return;
             if (rows == null || clickedIndex < 0 || clickedIndex >= rows.Count) return;
 
             OutlinerSelectableRow clicked = rows[clickedIndex];
@@ -1403,7 +1403,7 @@ namespace OutlinerSpace
 
         public static void HandleSortListClick(int clickedIndex, List<SortSelectableRow> rows)
         {
-            if (StatMaster.levelSimulating) return;
+            if (!Mod.IsEditingAvailable()) return;
             if (rows == null || clickedIndex < 0 || clickedIndex >= rows.Count) return;
 
             SortSelectableRow clicked = rows[clickedIndex];

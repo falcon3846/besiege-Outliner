@@ -106,10 +106,10 @@ namespace OutlinerSpace
 
         private static void OnAddDirectoryClicked()
         {
-            if (StatMaster.levelSimulating) return;
+            if (!Mod.IsEditingAvailable()) return;
             if (!Mod.CanUseMod()) return;
 
-            Machine machine = Machine.Active();
+            Machine machine = Mod.GetLocalMachine();
             if (machine == null || machine.BuildingBlocks == null) return;
 
             string parentFolderId = "";
@@ -139,7 +139,7 @@ namespace OutlinerSpace
 
         private static void OnDeleteDirectoryClicked()
         {
-            if (StatMaster.levelSimulating) return;
+            if (!Mod.IsEditingAvailable()) return;
             if (!Mod.CanUseMod()) return;
 
             List<string> targetFolderIds = BlockSelectionHelper.GetSelectedFolderIds();
@@ -157,7 +157,7 @@ namespace OutlinerSpace
 
         private static void OnRenameDirectoryClicked()
         {
-            if (StatMaster.levelSimulating) return;
+            if (!Mod.IsEditingAvailable()) return;
             if (!Mod.CanUseMod()) return;
 
             string targetFolderId = BlockSelectionHelper.LastSelectedFolderId;

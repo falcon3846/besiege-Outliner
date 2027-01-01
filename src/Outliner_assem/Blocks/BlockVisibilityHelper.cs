@@ -37,7 +37,7 @@ namespace OutlinerSpace
 
         public static bool SetEntryHidden(List<BlockBehaviour> entry, bool hide)
         {
-            if (StatMaster.levelSimulating) return false;
+            if (!Mod.IsEditingAvailable()) return false;
             if (entry == null || entry.Count == 0) return false;
 
             bool changed = ApplyVisibilityToEntry(entry, hide);
@@ -50,7 +50,7 @@ namespace OutlinerSpace
 
         public static bool SetGroupHidden(List<List<BlockBehaviour>> memberEntries, bool hide)
         {
-            if (StatMaster.levelSimulating) return false;
+            if (!Mod.IsEditingAvailable()) return false;
             if (memberEntries == null || memberEntries.Count == 0) return false;
 
             bool changed = false;
@@ -71,7 +71,7 @@ namespace OutlinerSpace
 
         public static int RestoreAllHiddenBlocks()
         {
-            if (StatMaster.levelSimulating) return 0;
+            if (!Mod.IsEditingAvailable()) return 0;
 
             int count = 0;
             foreach (KeyValuePair<BlockBehaviour, HiddenBlockState> pair in hiddenBlocks)
@@ -120,7 +120,7 @@ namespace OutlinerSpace
         /// </summary>
         public static void HideRecreatedBlocks(List<BlockBehaviour> blocksToHide)
         {
-            if (StatMaster.levelSimulating) return;
+            if (!Mod.IsEditingAvailable()) return;
             if (blocksToHide == null || blocksToHide.Count == 0) return;
 
             if (ApplyVisibilityToEntry(blocksToHide, true))
@@ -134,7 +134,7 @@ namespace OutlinerSpace
         /// </summary>
         public static void StripHiddenFromSelection()
         {
-            if (StatMaster.levelSimulating) return;
+            if (!Mod.IsEditingAvailable()) return;
             if (hiddenBlocks.Count == 0) return;
 
             if (Time.unscaledTime >= nextPruneTime)

@@ -28,10 +28,10 @@ namespace OutlinerSpace
         /// </summary>
         public static bool SyncMachineOrderToHierarchy()
         {
-            if (StatMaster.levelSimulating) return false;
+            if (!Mod.IsEditingAvailable()) return false;
             if (!Mod.CanUseMod()) return false;
 
-            Machine machine = Machine.Active();
+            Machine machine = Mod.GetLocalMachine();
             if (machine == null || machine.BuildingBlocks == null) return false;
 
             List<BlockBehaviour> rawCurrent = machine.BuildingBlocks;

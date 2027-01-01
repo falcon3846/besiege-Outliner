@@ -7,22 +7,22 @@
 
 	<!-- General information about the mod. -->
 	<Name>Outliner</Name>
-	<Author>Mod Author</Author> <!-- FIX: Insert your name here. -->
+	<Author>falcon3846</Author> <!-- FIX: Insert your name here. -->
 	<!-- Major.Minor.Build -->
-	<Version>0.0.1</Version>
+	<Version>1.0.0</Version>
 	
 	<Description>
-A newly created mod. <!-- FIX: Insert a short description here. -->
+		Adds an outliner panel for organizing, grouping, hiding, sorting, and filtering machine blocks.
 	</Description>
 	
 	<!-- Square icon of the mod. Texture defined in the Resources section.
 		 This is displayed in the mod list and, if WorkshopThumbnail is not set, used as thumbnail when uploaded to the Steam workshop. -->
-	<!-- <Icon name="icon" /> -->
+	<Icon name="icon" />
 	
 	<!-- Texture resource used as thumbnail when uploading the mod to the workshop.
 		 If this is not present, the Icon texture is used instead.
 		 This can be set to have different icons in the mod list and the workshop. -->
-	<!-- <WorkshopThumbnail name="thumbnail" /> -->
+	<WorkshopThumbnail name="thumbnail" />
 	
 	<!-- Enables reloading of various values at runtime. This is normally triggered automatically when a file is changed,
 		 you can also trigger it by pressing Ctrl+H.
@@ -46,6 +46,8 @@ A newly created mod. <!-- FIX: Insert a short description here. -->
 		 SP-only mods will be loaded when the first singleplayer level is loaded.
 		 Once an SP-only mod was loaded, it is impossible to start a multiplayer game until the game is restarted since the mod can't be unloaded again. -->
 	<MultiplayerCompatible>true</MultiplayerCompatible>
+
+	<LoadOrder>10</LoadOrder>
 	
 	<!-- Include this to make the mod be loaded in the title screen.
 		 Normally mods will only be loaded when the actual game is entered
@@ -130,6 +132,8 @@ A newly created mod. <!-- FIX: Insert a short description here. -->
 		<Texture name="arrowD-icon" path="icons/arrowD.png" />
 		<Texture name="block-icon" path="icons/block.png" />
 		<Texture name="file-icon" path="icons/file.png" />
+		<Texture name="icon" path="OutlinerIcon.png" />
+		<Texture name="thumbnail" path="Thumbnail.png" />
 	</Resources>
 
 

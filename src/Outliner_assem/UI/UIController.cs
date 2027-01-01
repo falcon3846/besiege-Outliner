@@ -127,7 +127,7 @@ namespace OutlinerSpace
 
             if (currentProjectObject != null && currentProjectObject.scene == newScene)
             {
-                SetProjectVisible(!StatMaster.levelSimulating);
+                SetProjectVisible(Mod.IsEditingAvailable());
                 OutlinerSaveHelper.ScheduleSceneAutoRestore();
                 RequestAllPanelsRefresh();
                 return;
@@ -157,7 +157,7 @@ namespace OutlinerSpace
                     {
                         currentProjectObject = existing;
                         EnsureRootCanvasGroup(currentProjectObject);
-                        SetProjectVisible(!StatMaster.levelSimulating);
+                        SetProjectVisible(Mod.IsEditingAvailable());
                         BindSubControllers(currentProjectObject.transform);
                         return;
                     }
@@ -192,7 +192,7 @@ namespace OutlinerSpace
                     currentProjectObject.transform.localPosition = HUD_LOCAL_OFFSET;
                 }
 
-                SetProjectVisible(!StatMaster.levelSimulating);
+                SetProjectVisible(Mod.IsEditingAvailable());
                 BindSubControllers(currentProjectObject.transform);
             }
             catch (Exception e)
@@ -531,7 +531,7 @@ namespace OutlinerSpace
 
         private static void OnExpandAllClicked()
         {
-            if (StatMaster.levelSimulating) return;
+            if (!Mod.IsEditingAvailable()) return;
             if (!Mod.CanUseMod()) return;
 
             TabType tab = TabController.CurrentTab;
@@ -602,7 +602,7 @@ namespace OutlinerSpace
 
         private static void OnShowAllClicked()
         {
-            if (StatMaster.levelSimulating) return;
+            if (!Mod.IsEditingAvailable()) return;
             if (!Mod.CanUseMod()) return;
 
             BlockVisibilityHelper.RestoreAllHiddenBlocks();

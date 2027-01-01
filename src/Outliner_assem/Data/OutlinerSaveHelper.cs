@@ -78,13 +78,13 @@ namespace OutlinerSpace
         }
 
         /// <summary>
-        /// OutlinerController.Update() から毎フレーム呼ぶ
+        /// OutlinerController.Update() から呼ぶ
         /// </summary>
         public static void Tick()
         {
-            if (StatMaster.levelSimulating || !Mod.CanUseMod()) return;
+            if (!Mod.IsEditingAvailable() || !Mod.CanUseMod()) return;
 
-            Machine machine = Machine.Active();
+            Machine machine = Mod.GetLocalMachine();
             if (machine == null || machine.BuildingBlocks == null) return;
 
             Tick(machine, machine.BuildingBlocks);
@@ -92,7 +92,7 @@ namespace OutlinerSpace
 
         public static void Tick(Machine machine, List<BlockBehaviour> blocks)
         {
-            if (StatMaster.levelSimulating || !Mod.CanUseMod()) return;
+            if (!Mod.IsEditingAvailable() || !Mod.CanUseMod()) return;
             if (machine == null || blocks == null) return;
 
             if (pendingAutoLoad)
@@ -154,9 +154,9 @@ namespace OutlinerSpace
         /// </summary>
         public static void OnMachineSave(string savedMachineName)
         {
-            if (StatMaster.levelSimulating) return;
+            if (!Mod.IsEditingAvailable()) return;
 
-            Machine machine = Machine.Active();
+            Machine machine = Mod.GetLocalMachine();
             if (machine == null || machine.BuildingBlocks == null) return;
 
             List<BlockBehaviour> blocks = machine.BuildingBlocks;
@@ -179,18 +179,10 @@ namespace OutlinerSpace
             try
             {
                 string serialized = saveData.Serialize();
-                using (var writer = Modding.ModIO.CreateText(fileName, true))
-                {
-                    writer.Write(serialized);
-                }
+                Modding.ModIO.WriteAllText(fileName, serialized, true);
 
                 OutlinerState.CurrentData.MachineName = targetName;
                 OutlinerState.CurrentData.CoreGuid = coreGuid;
-
-                ModConsole.Log(
-                    "Outliner : [保存] " + fileName +
-                    " (フォルダ=" + saveData.Folders.Count + " / グループ=" + saveData.Groups.Count + ")"
-                );
             }
             catch (Exception e)
             {
@@ -250,11 +242,6 @@ namespace OutlinerSpace
             OutlinerMachineData reconciled = ReconcileWithMachine(loaded, blocks, targetName, coreGuid);
             OutlinerState.SetCurrentData(reconciled);
             NotifyAllUIAfterDataChange();
-
-            ModConsole.Log(
-                "Outliner : [読込] " + matchedFileName +
-                " (フォルダ=" + reconciled.Folders.Count + " / グループ=" + reconciled.Groups.Count + ")"
-            );
         }
 
         private static bool HasUserStructure(OutlinerMachineData data)
@@ -274,17 +261,20 @@ namespace OutlinerSpace
             matchedFileName = BuildFileName(machineName, coreGuid);
 
             // 1. <マシン名>_<CoreGuid>.outliner.txt の完全一致を最優先で読込
-            try
+            if (Modding.ModIO.ExistsFile(matchedFileName, true))
             {
-                string direct = Modding.ModIO.ReadAllText(matchedFileName, true);
-                if (!string.IsNullOrEmpty(direct))
+                try
                 {
-                    rawText = direct;
-                    return true;
+                    string direct = Modding.ModIO.ReadAllText(matchedFileName, true);
+                    if (!string.IsNullOrEmpty(direct))
+                    {
+                        rawText = direct;
+                        return true;
+                    }
                 }
-            }
-            catch (Exception)
-            {
+                catch (Exception)
+                {
+                }
             }
 
             // 2. シーン自動復元等でマシン名が異なる場合、*_<CoreGuid>.outliner.txt 末尾一致で検索
@@ -292,7 +282,7 @@ namespace OutlinerSpace
             string[] files = null;
             try
             {
-                files = Modding.ModIO.GetFiles("", true);
+                files = Modding.ModIO.GetFiles("", "*" + suffix, true);
             }
             catch (Exception)
             {
@@ -308,6 +298,7 @@ namespace OutlinerSpace
 
                 string fileOnly = ExtractFileNameOnly(entry);
                 if (!fileOnly.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!Modding.ModIO.ExistsFile(fileOnly, true)) continue;
 
                 try
                 {

@@ -28,7 +28,7 @@ namespace OutlinerSpace
 
         public static void Tick()
         {
-            if (StatMaster.levelSimulating || !Mod.CanUseMod())
+            if (!Mod.IsEditingAvailable() || !Mod.CanUseMod())
             {
                 Unlock();
                 return;
@@ -62,7 +62,7 @@ namespace OutlinerSpace
 
         public static void FocusBlock(BlockBehaviour block)
         {
-            if (block == null || StatMaster.levelSimulating) return;
+            if (block == null || !Mod.IsEditingAvailable()) return;
 
             MouseOrbit orbit = GetMouseOrbit();
             if (orbit == null) return;

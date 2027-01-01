@@ -109,6 +109,7 @@ namespace OutlinerSpace
             contentRect = contentTransform.GetComponent<RectTransform>();
             if (contentRect == null) return;
 
+            ElementTemplates.ConfigureScrollViewLayout(svTransform, viewportRect, contentRect);
             contentRect.pivot = new Vector2(contentRect.pivot.x, 1f);
             ElementTemplates.DestroyAllChildren(contentRect);
             scrollBackdrop = ElementTemplates.InstantiateScrollBackdrop(contentRect, "ScrollBackdrop");
@@ -206,7 +207,7 @@ namespace OutlinerSpace
             List<BlockBehaviour> sourceBlocks = blocks;
             if (sourceBlocks == null)
             {
-                Machine machine = Machine.Active();
+                Machine machine = Mod.GetLocalMachine();
                 if (machine == null || machine.BuildingBlocks == null) return;
                 sourceBlocks = machine.BuildingBlocks;
             }
@@ -496,10 +497,10 @@ namespace OutlinerSpace
 
         private static void OnRowBeginDrag(int rowIndex, PointerEventData eventData)
         {
-            if (StatMaster.levelSimulating || !Mod.CanUseMod()) return;
+            if (!Mod.IsEditingAvailable() || !Mod.CanUseMod()) return;
             if (rowIndex < 0 || rowIndex >= rows.Count) return;
 
-            Machine machine = Machine.Active();
+            Machine machine = Mod.GetLocalMachine();
             if (machine == null || machine.BuildingBlocks == null) return;
 
             RowData grabbed = rows[rowIndex];
@@ -628,7 +629,7 @@ namespace OutlinerSpace
 
             if (!shouldMove || itemsCopy.Count == 0) return;
 
-            Machine machine = Machine.Active();
+            Machine machine = Mod.GetLocalMachine();
             if (machine == null || machine.BuildingBlocks == null) return;
 
             if (OutlinerState.MoveHierarchyItems(itemsCopy, parentId, targetIdx, expandFolder, machine.BuildingBlocks))
