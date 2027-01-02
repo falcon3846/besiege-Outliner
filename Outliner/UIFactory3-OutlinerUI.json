@@ -70742,28 +70742,7 @@
                     "m_Options": {
                       "m_Options": [
                         {
-                          "m_Text": "placement",
-                          "m_Image": {
-                            "m_FileID": 0,
-                            "m_PathID": 0
-                          }
-                        },
-                        {
-                          "m_Text": "block id",
-                          "m_Image": {
-                            "m_FileID": 0,
-                            "m_PathID": 0
-                          }
-                        },
-                        {
                           "m_Text": "name",
-                          "m_Image": {
-                            "m_FileID": 0,
-                            "m_PathID": 0
-                          }
-                        },
-                        {
-                          "m_Text": "category",
                           "m_Image": {
                             "m_FileID": 0,
                             "m_PathID": 0
@@ -70784,7 +70763,28 @@
                           }
                         },
                         {
+                          "m_Text": "category",
+                          "m_Image": {
+                            "m_FileID": 0,
+                            "m_PathID": 0
+                          }
+                        },
+                        {
                           "m_Text": "visibility",
+                          "m_Image": {
+                            "m_FileID": 0,
+                            "m_PathID": 0
+                          }
+                        },
+                        {
+                          "m_Text": "placement",
+                          "m_Image": {
+                            "m_FileID": 0,
+                            "m_PathID": 0
+                          }
+                        },
+                        {
+                          "m_Text": "block id",
                           "m_Image": {
                             "m_FileID": 0,
                             "m_PathID": 0
@@ -72725,13 +72725,6 @@
                           }
                         },
                         {
-                          "m_Text": "category",
-                          "m_Image": {
-                            "m_FileID": 0,
-                            "m_PathID": 0
-                          }
-                        },
-                        {
                           "m_Text": "name",
                           "m_Image": {
                             "m_FileID": 0,
@@ -72747,6 +72740,13 @@
                         },
                         {
                           "m_Text": "keybind",
+                          "m_Image": {
+                            "m_FileID": 0,
+                            "m_PathID": 0
+                          }
+                        },
+                        {
+                          "m_Text": "category",
                           "m_Image": {
                             "m_FileID": 0,
                             "m_PathID": 0

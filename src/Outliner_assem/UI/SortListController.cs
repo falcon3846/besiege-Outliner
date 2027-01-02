@@ -61,6 +61,13 @@ namespace OutlinerSpace
             public int SortOrder;
         }
 
+        private class KeyEntry
+        {
+            public string FilterKey;
+            public string Label;
+            public int SortOrder; // 0: 通常キー, 1: 仮想キー
+        }
+
         private class LogicalItem
         {
             public int PlacementIndex;
@@ -70,7 +77,6 @@ namespace OutlinerSpace
             public string CleanName;
             public bool IsHidden;
 
-            // ソート用
             public string BucketKey;
             public string BucketLabel;
             public int SortGroupOrder;
@@ -78,13 +84,11 @@ namespace OutlinerSpace
             public float SortFloatValue;
             public string SortTextValue;
 
-            // 分類・フィルター用
             public List<CategoryCacheEntry> Categories;
             public string SkinKey;
             public string SkinLabel;
             public int SkinOrder;
-            public List<string> SingleKeyLabels;
-            public List<string> SingleKeyFilterKeys;
+            public List<KeyEntry> KeyEntries;
             public List<string> GroupIds;
             public bool IsInRootFolder;
             public HashSet<string> AncestorFolderIds;
@@ -146,7 +150,6 @@ namespace OutlinerSpace
         private static readonly Dictionary<string, bool> expandedStates = new Dictionary<string, bool>();
         private static readonly List<SubFilterOption> currentSubFilterOptions = new List<SubFilterOption>();
 
-        // ゲーム本体のパレットから構築したカテゴリキャッシュ（複数カテゴリ所属対応）
         private static readonly Dictionary<int, List<CategoryCacheEntry>> categoryByBlockId =
             new Dictionary<int, List<CategoryCacheEntry>>();
         private static readonly Dictionary<string, int> categoryOrderByName = new Dictionary<string, int>();
@@ -154,7 +157,7 @@ namespace OutlinerSpace
         private static bool loggedMissingBlockButtons = false;
         private static float nextCategoryRetryTime = 0f;
 
-        private static SortMode currentMode = SortMode.Placement;
+        private static SortMode currentMode = SortMode.Name;
         private static FilterMode currentFilterMode = FilterMode.None;
         private static string selectedSubFilterKey = "";
 
@@ -166,13 +169,15 @@ namespace OutlinerSpace
         private static int lastVisibilityVersion = -1;
         private static int lastDataVersion = -1;
         private static int lastDynamicSignature = 0;
-        private static SortMode lastBuiltMode = SortMode.Placement;
+        private static SortMode lastBuiltMode = SortMode.Name;
         private static FilterMode lastBuiltFilterMode = FilterMode.None;
         private static float nextDynamicCheckTime = 0f;
         private static bool forceRebuild = true;
         private static int lastVisualSelectionVersion = -1;
         private static int lastVisualVisibilityVersion = -1;
         private static bool visualsDirty = true;
+
+
 
         public static bool NeedsImmediateRefresh
         {
@@ -203,28 +208,11 @@ namespace OutlinerSpace
                 sortTabT = UIController.FindChildIgnoreCase(projectRoot, "SortTab");
             }
 
-            sortDropdown = BindDropdown(
-                projectRoot,
-                sortTabT,
-                SORT_DROPDOWN_PATH,
-                "SortDropDown",
-                OnSortDropdownChanged
-            );
-            filterDropdown = BindDropdown(
-                projectRoot,
-                sortTabT,
-                FILTER_DROPDOWN_PATH,
-                "FilterDropdown",
-                OnFilterDropdownChanged
-            );
-            subFilterDropdown = BindDropdown(
-                projectRoot,
-                sortTabT,
-                SUB_FILTER_DROPDOWN_PATH,
-                "SubFilterDropDown",
-                OnSubFilterDropdownChanged
-            );
+            sortDropdown = BindDropdown(projectRoot, sortTabT, SORT_DROPDOWN_PATH, "SortDropDown", OnSortDropdownChanged);
+            filterDropdown = BindDropdown(projectRoot, sortTabT, FILTER_DROPDOWN_PATH, "FilterDropdown", OnFilterDropdownChanged);
+            subFilterDropdown = BindDropdown(projectRoot, sortTabT, SUB_FILTER_DROPDOWN_PATH, "SubFilterDropDown", OnSubFilterDropdownChanged);
 
+            ApplyDropdownSelection(currentMode, currentFilterMode);
             currentMode = ReadSelectedSortMode();
             currentFilterMode = ReadSelectedFilterMode();
 
@@ -314,6 +302,10 @@ namespace OutlinerSpace
             lastVisualSelectionVersion = -1;
             lastVisualVisibilityVersion = -1;
             visualsDirty = true;
+            expandedStates.Clear();
+            currentMode = SortMode.Name;
+            currentFilterMode = FilterMode.None;
+            selectedSubFilterKey = "";
         }
 
         public static void RequestRebuild()
@@ -470,34 +462,78 @@ namespace OutlinerSpace
             forceRebuild = true;
         }
 
+        private static void ApplyDropdownSelection(SortMode sortMode, FilterMode filterMode)
+        {
+            suppressDropdownEvents = true;
+            try
+            {
+                if (sortDropdown != null)
+                {
+                    int sortIndex = FindSortOptionIndex(sortDropdown, sortMode);
+                    if (sortIndex >= 0)
+                    {
+                        sortDropdown.value = sortIndex;
+                        sortDropdown.RefreshShownValue();
+                    }
+                }
+
+                if (filterDropdown != null)
+                {
+                    int filterIndex = FindFilterOptionIndex(filterDropdown, filterMode);
+                    if (filterIndex >= 0)
+                    {
+                        filterDropdown.value = filterIndex;
+                        filterDropdown.RefreshShownValue();
+                    }
+                }
+            }
+            finally
+            {
+                suppressDropdownEvents = false;
+            }
+        }
+
+        private static int FindSortOptionIndex(Dropdown dd, SortMode targetMode)
+        {
+            if (dd == null || dd.options == null || dd.options.Count == 0) return -1;
+
+            for (int i = 0; i < dd.options.Count; i++)
+            {
+                if (ParseSortModeFromOption(dd.options[i].text, i) == targetMode)
+                {
+                    return i;
+                }
+            }
+
+            int fallback = (int)targetMode;
+            return (fallback >= 0 && fallback < dd.options.Count) ? fallback : 0;
+        }
+
+        private static int FindFilterOptionIndex(Dropdown dd, FilterMode targetMode)
+        {
+            if (dd == null || dd.options == null || dd.options.Count == 0) return -1;
+
+            for (int i = 0; i < dd.options.Count; i++)
+            {
+                if (ParseFilterModeFromOption(dd.options[i].text, i) == targetMode)
+                {
+                    return i;
+                }
+            }
+
+            int fallback = (int)targetMode;
+            return (fallback >= 0 && fallback < dd.options.Count) ? fallback : 0;
+        }
+
         private static SortMode ReadSelectedSortMode()
         {
-            if (sortDropdown == null) return SortMode.Placement;
+            if (sortDropdown == null) return SortMode.Name;
 
             int idx = sortDropdown.value;
-            if (sortDropdown.options != null && idx >= 0 && idx < sortDropdown.options.Count)
-            {
-                string raw = (sortDropdown.options[idx].text != null)
-                    ? sortDropdown.options[idx].text.Trim().ToLowerInvariant()
-                    : "";
-
-                if (raw == "placement" || raw == "placement order") return SortMode.Placement;
-                if (raw == "block id" || raw == "blockid" || raw == "id") return SortMode.BlockId;
-                if (raw == "name" || raw == "block name") return SortMode.Name;
-                if (raw == "category") return SortMode.Category;
-                if (raw == "skin") return SortMode.Skin;
-                if (raw == "keybind" || raw == "key") return SortMode.Keybind;
-                if (raw == "visibility") return SortMode.Visibility;
-                if (raw == "position x" || raw == "pos x") return SortMode.PositionX;
-                if (raw == "position y" || raw == "pos y") return SortMode.PositionY;
-                if (raw == "position z" || raw == "pos z") return SortMode.PositionZ;
-            }
-
-            if (idx >= 0 && idx <= (int)SortMode.PositionZ)
-            {
-                return (SortMode)idx;
-            }
-            return SortMode.Placement;
+            string text = (sortDropdown.options != null && idx >= 0 && idx < sortDropdown.options.Count)
+                ? sortDropdown.options[idx].text
+                : null;
+            return ParseSortModeFromOption(text, idx);
         }
 
         private static FilterMode ReadSelectedFilterMode()
@@ -505,25 +541,48 @@ namespace OutlinerSpace
             if (filterDropdown == null) return FilterMode.None;
 
             int idx = filterDropdown.value;
-            if (filterDropdown.options != null && idx >= 0 && idx < filterDropdown.options.Count)
-            {
-                string raw = (filterDropdown.options[idx].text != null)
-                    ? filterDropdown.options[idx].text.Trim().ToLowerInvariant()
-                    : "";
+            string text = (filterDropdown.options != null && idx >= 0 && idx < filterDropdown.options.Count)
+                ? filterDropdown.options[idx].text
+                : null;
+            return ParseFilterModeFromOption(text, idx);
+        }
 
-                if (raw == "none" || raw == "all") return FilterMode.None;
-                if (raw == "category") return FilterMode.Category;
-                if (raw == "name" || raw == "block name") return FilterMode.Name;
-                if (raw == "skin") return FilterMode.Skin;
-                if (raw == "keybind" || raw == "key") return FilterMode.Keybind;
-                if (raw == "visibility") return FilterMode.Visibility;
-                if (raw == "group") return FilterMode.Group;
-                if (raw == "folder" || raw == "directory") return FilterMode.Folder;
+        private static SortMode ParseSortModeFromOption(string optionText, int index)
+        {
+            string raw = (optionText != null) ? optionText.Trim().ToLowerInvariant() : "";
+            if (raw == "placement" || raw == "placement order") return SortMode.Placement;
+            if (raw == "block id" || raw == "blockid" || raw == "id") return SortMode.BlockId;
+            if (raw == "name" || raw == "block name") return SortMode.Name;
+            if (raw == "category") return SortMode.Category;
+            if (raw == "skin") return SortMode.Skin;
+            if (raw == "keybind" || raw == "key") return SortMode.Keybind;
+            if (raw == "visibility") return SortMode.Visibility;
+            if (raw == "position x" || raw == "pos x") return SortMode.PositionX;
+            if (raw == "position y" || raw == "pos y") return SortMode.PositionY;
+            if (raw == "position z" || raw == "pos z") return SortMode.PositionZ;
+
+            if (index >= 0 && index <= (int)SortMode.PositionZ)
+            {
+                return (SortMode)index;
             }
+            return SortMode.Name;
+        }
 
-            if (idx >= 0 && idx <= (int)FilterMode.Folder)
+        private static FilterMode ParseFilterModeFromOption(string optionText, int index)
+        {
+            string raw = (optionText != null) ? optionText.Trim().ToLowerInvariant() : "";
+            if (raw == "none" || raw == "all") return FilterMode.None;
+            if (raw == "category") return FilterMode.Category;
+            if (raw == "name" || raw == "block name") return FilterMode.Name;
+            if (raw == "skin") return FilterMode.Skin;
+            if (raw == "keybind" || raw == "key") return FilterMode.Keybind;
+            if (raw == "visibility") return FilterMode.Visibility;
+            if (raw == "group") return FilterMode.Group;
+            if (raw == "folder" || raw == "directory") return FilterMode.Folder;
+
+            if (index >= 0 && index <= (int)FilterMode.Folder)
             {
-                return (FilterMode)idx;
+                return (FilterMode)index;
             }
             return FilterMode.None;
         }
@@ -611,7 +670,7 @@ namespace OutlinerSpace
                     false,
                     out folderEntries
                 );
-                dynamicSig = ComputeDynamicSignature(allItems, currentFilterMode);
+                dynamicSig = ComputeDynamicSignature(allItems, currentMode, currentFilterMode);
                 if (dynamicSig != lastDynamicSignature)
                 {
                     needRebuild = true;
@@ -631,7 +690,7 @@ namespace OutlinerSpace
                     out folderEntries
                 );
                 staticFiltersPopulated = true;
-                dynamicSig = ComputeDynamicSignature(allItems, currentFilterMode);
+                dynamicSig = ComputeDynamicSignature(allItems, currentMode, currentFilterMode);
             }
             else if (!staticFiltersPopulated &&
                      (currentFilterMode == FilterMode.Group || currentFilterMode == FilterMode.Folder))
@@ -745,10 +804,7 @@ namespace OutlinerSpace
 
             for (int i = 0; i < list.Count; i++)
             {
-                if (list[i].Label == label)
-                {
-                    return;
-                }
+                if (list[i].Label == label) return;
             }
 
             CategoryCacheEntry entry = new CategoryCacheEntry();
@@ -913,6 +969,9 @@ namespace OutlinerSpace
             }
             else
             {
+                bool alwaysShowHeader = (mode == SortMode.Skin ||
+                                         mode == SortMode.Keybind ||
+                                         mode == SortMode.Visibility);
                 List<SortBucket> buckets = GroupIntoBuckets(items, mode, filterMode, filterKey);
 
                 for (int i = 0; i < buckets.Count; i++)
@@ -920,8 +979,8 @@ namespace OutlinerSpace
                     SortBucket bucket = buckets[i];
                     if (bucket == null || bucket.Items.Count == 0) continue;
 
-                    // 1 個だけの項目はグループ見出しを作らずフラット表示
-                    if (bucket.Items.Count == 1)
+                    // Skin / Keybind / Visibility 以外は、1 個だけの項目はフラット表示
+                    if (!alwaysShowHeader && bucket.Items.Count == 1)
                     {
                         cursorY = AppendBlockRowData(bucket.Items[0], 0f, "", blockMetrics, spacing, cursorY);
                         continue;
@@ -1273,13 +1332,7 @@ namespace OutlinerSpace
 
                 if (needKeybind)
                 {
-                    List<string> singleLabels = CollectSingleKeyLabels(rep);
-                    item.SingleKeyLabels = singleLabels;
-                    item.SingleKeyFilterKeys = new List<string>(singleLabels.Count);
-                    for (int k = 0; k < singleLabels.Count; k++)
-                    {
-                        item.SingleKeyFilterKeys.Add("kb_" + singleLabels[k].ToLowerInvariant());
-                    }
+                    item.KeyEntries = CollectKeyEntries(rep);
                 }
 
                 AssignSortKey(item, machineRoot, sortMode);
@@ -1351,6 +1404,7 @@ namespace OutlinerSpace
             switch (mode)
             {
                 case SortMode.Placement:
+                case SortMode.Keybind:
                     break;
 
                 case SortMode.BlockId:
@@ -1391,24 +1445,6 @@ namespace OutlinerSpace
                     item.BucketLabel = item.SkinLabel;
                     item.SortGroupOrder = item.SkinOrder;
                     item.SortTextValue = item.SkinLabel;
-                    break;
-
-                case SortMode.Keybind:
-                    if (item.SingleKeyLabels == null || item.SingleKeyLabels.Count == 0)
-                    {
-                        item.BucketKey = "kb_none";
-                        item.BucketLabel = "no key";
-                        item.SortGroupOrder = 1;
-                        item.SortTextValue = "no key";
-                    }
-                    else
-                    {
-                        string joined = string.Join(" / ", item.SingleKeyLabels.ToArray());
-                        item.BucketKey = "kb_" + joined.ToLowerInvariant();
-                        item.BucketLabel = joined;
-                        item.SortGroupOrder = 0;
-                        item.SortTextValue = joined;
-                    }
                     break;
 
                 case SortMode.Visibility:
@@ -1550,7 +1586,6 @@ namespace OutlinerSpace
                 return options;
             }
 
-            // Category / Name / Skin / Keybind：実機に存在する値のみ集計
             Dictionary<string, SubFilterOption> map = new Dictionary<string, SubFilterOption>();
 
             for (int i = 0; i < items.Count; i++)
@@ -1577,21 +1612,21 @@ namespace OutlinerSpace
                 }
                 else if (filterMode == FilterMode.Keybind)
                 {
-                    if (item.SingleKeyLabels == null || item.SingleKeyLabels.Count == 0)
+                    if (item.KeyEntries == null || item.KeyEntries.Count == 0)
                     {
-                        AddOrIncrementOption(map, options, "kb_none", "no key", 1);
+                        AddOrIncrementOption(map, options, "kb_none", "no key", 2);
                     }
                     else
                     {
-                        for (int k = 0; k < item.SingleKeyLabels.Count; k++)
+                        for (int k = 0; k < item.KeyEntries.Count; k++)
                         {
-                            AddOrIncrementOption(map, options, item.SingleKeyFilterKeys[k], item.SingleKeyLabels[k], 0);
+                            KeyEntry ke = item.KeyEntries[k];
+                            AddOrIncrementOption(map, options, ke.FilterKey, ke.Label, ke.SortOrder);
                         }
                     }
                 }
             }
 
-            // 安定挿入ソート
             for (int i = 1; i < options.Count; i++)
             {
                 SubFilterOption key = options[i];
@@ -1672,10 +1707,7 @@ namespace OutlinerSpace
                     if (item.Categories == null) return false;
                     for (int c = 0; c < item.Categories.Count; c++)
                     {
-                        if (("cat_" + item.Categories[c].Label) == filterKey)
-                        {
-                            return true;
-                        }
+                        if (("cat_" + item.Categories[c].Label) == filterKey) return true;
                     }
                     return false;
 
@@ -1688,9 +1720,14 @@ namespace OutlinerSpace
                 case FilterMode.Keybind:
                     if (filterKey == "kb_none")
                     {
-                        return (item.SingleKeyFilterKeys == null || item.SingleKeyFilterKeys.Count == 0);
+                        return (item.KeyEntries == null || item.KeyEntries.Count == 0);
                     }
-                    return (item.SingleKeyFilterKeys != null && item.SingleKeyFilterKeys.Contains(filterKey));
+                    if (item.KeyEntries == null) return false;
+                    for (int k = 0; k < item.KeyEntries.Count; k++)
+                    {
+                        if (item.KeyEntries[k].FilterKey == filterKey) return true;
+                    }
+                    return false;
 
                 case FilterMode.Visibility:
                     if (filterKey == "vis_hidden") return item.IsHidden;
@@ -1957,17 +1994,29 @@ namespace OutlinerSpace
                         string bucketKey = "cat_" + cat.Label;
                         if (restrictToFiltered && bucketKey != filterKey) continue;
 
-                        AddItemToBucket(
-                            map,
-                            buckets,
-                            bucketKey,
-                            cat.Label,
-                            cat.SortOrder,
-                            0,
-                            0f,
-                            cat.Label,
-                            item
-                        );
+                        AddItemToBucket(map, buckets, bucketKey, cat.Label, cat.SortOrder, 0, 0f, cat.Label, item);
+                    }
+                    continue;
+                }
+
+                if (mode == SortMode.Keybind)
+                {
+                    bool restrictToFiltered = (filterMode == FilterMode.Keybind && !string.IsNullOrEmpty(filterKey));
+                    if (item.KeyEntries == null || item.KeyEntries.Count == 0)
+                    {
+                        if (!restrictToFiltered || filterKey == "kb_none")
+                        {
+                            AddItemToBucket(map, buckets, "kb_none", "no key", 2, 0, 0f, "no key", item);
+                        }
+                        continue;
+                    }
+
+                    for (int k = 0; k < item.KeyEntries.Count; k++)
+                    {
+                        KeyEntry ke = item.KeyEntries[k];
+                        if (restrictToFiltered && ke.FilterKey != filterKey) continue;
+
+                        AddItemToBucket(map, buckets, ke.FilterKey, ke.Label, ke.SortOrder, 0, 0f, ke.Label, item);
                     }
                     continue;
                 }
@@ -1985,7 +2034,6 @@ namespace OutlinerSpace
                 );
             }
 
-            // 安定挿入ソート
             for (int i = 1; i < buckets.Count; i++)
             {
                 SortBucket key = buckets[i];
@@ -2062,7 +2110,6 @@ namespace OutlinerSpace
                     return result;
                 }
 
-                // パレットのボタン ID に含まれない特殊ブロックの最小フォールバック
                 if (rep.BlockID == 0)
                 {
                     result.Add(CreateBasicFallbackCategory());
@@ -2145,45 +2192,90 @@ namespace OutlinerSpace
             sortOrder = 1;
         }
 
-        private static List<string> CollectSingleKeyLabels(BlockBehaviour rep)
+        private static List<KeyEntry> CollectKeyEntries(BlockBehaviour rep)
         {
-            List<string> keys = new List<string>();
-            if (rep != null && rep.MapperTypes != null)
-            {
-                for (int i = 0; i < rep.MapperTypes.Count; i++)
-                {
-                    MKey mkey = rep.MapperTypes[i] as MKey;
-                    if (mkey == null) continue;
+            List<KeyEntry> entries = new List<KeyEntry>();
+            if (rep == null || rep.MapperTypes == null) return entries;
 
+            HashSet<string> seenFilterKeys = new HashSet<string>();
+
+            for (int i = 0; i < rep.MapperTypes.Count; i++)
+            {
+                MKey mkey = rep.MapperTypes[i] as MKey;
+                if (mkey == null) continue;
+
+                if (mkey.useMessage)
+                {
+                    AddEmulationMessageEntries(mkey, seenFilterKeys, entries);
+                }
+                else
+                {
                     for (int k = 0; k < mkey.KeysCount; k++)
                     {
                         KeyCode code = mkey.GetKey(k);
                         if (code == KeyCode.None) continue;
 
                         string label = FormatKeyCode(code);
-                        if (!string.IsNullOrEmpty(label) && !keys.Contains(label))
-                        {
-                            keys.Add(label);
-                        }
+                        if (string.IsNullOrEmpty(label)) continue;
+
+                        string filterKey = "kb_" + label.ToLowerInvariant();
+                        if (!seenFilterKeys.Add(filterKey)) continue;
+
+                        KeyEntry ke = new KeyEntry();
+                        ke.FilterKey = filterKey;
+                        ke.Label = label;
+                        ke.SortOrder = 0;
+                        entries.Add(ke);
                     }
                 }
             }
 
-            keys.Sort(StringComparer.OrdinalIgnoreCase);
-            return keys;
+            entries.Sort(CompareKeyEntries);
+            return entries;
+        }
+
+        private static void AddEmulationMessageEntries(
+            MKey mkey,
+            HashSet<string> seenFilterKeys,
+            List<KeyEntry> destination)
+        {
+            if (mkey == null || mkey.message == null) return;
+
+            for (int m = 0; m < mkey.message.Length; m++)
+            {
+                string raw = mkey.message[m];
+                if (string.IsNullOrEmpty(raw)) continue;
+
+                string[] parts = raw.Split(';');
+                for (int p = 0; p < parts.Length; p++)
+                {
+                    string name = parts[p].Trim();
+                    if (string.IsNullOrEmpty(name)) continue;
+
+                    string filterKey = "vkb_" + name.ToLowerInvariant();
+                    if (!seenFilterKeys.Add(filterKey)) continue;
+
+                    KeyEntry ke = new KeyEntry();
+                    ke.FilterKey = filterKey;
+                    ke.Label = "[" + name + "]";
+                    ke.SortOrder = 1;
+                    destination.Add(ke);
+                }
+            }
+        }
+
+        private static int CompareKeyEntries(KeyEntry a, KeyEntry b)
+        {
+            int c = a.SortOrder.CompareTo(b.SortOrder);
+            if (c != 0) return c;
+            return string.Compare(a.Label, b.Label, StringComparison.OrdinalIgnoreCase);
         }
 
         private static string FormatKeyCode(KeyCode code)
         {
             string raw = code.ToString();
-            if (raw.StartsWith("Alpha") && raw.Length == 6)
-            {
-                return raw.Substring(5);
-            }
-            if (raw.StartsWith("Keypad"))
-            {
-                return "Num" + raw.Substring(6);
-            }
+            if (raw.StartsWith("Alpha") && raw.Length == 6) return raw.Substring(5);
+            if (raw.StartsWith("Keypad")) return "Num" + raw.Substring(6);
             if (raw == "LeftArrow") return "Left";
             if (raw == "RightArrow") return "Right";
             if (raw == "UpArrow") return "Up";
@@ -2205,8 +2297,12 @@ namespace OutlinerSpace
             return rawName.Replace("(Clone)", "").Trim();
         }
 
-        private static int ComputeDynamicSignature(List<LogicalItem> items, FilterMode filterMode)
+        private static int ComputeDynamicSignature(
+            List<LogicalItem> items,
+            SortMode sortMode,
+            FilterMode filterMode)
         {
+            bool includeKeyEntries = (sortMode == SortMode.Keybind || filterMode == FilterMode.Keybind);
             unchecked
             {
                 int hash = 17;
@@ -2220,12 +2316,14 @@ namespace OutlinerSpace
                     {
                         hash = hash * 31 + (item.SkinKey != null ? item.SkinKey.GetHashCode() : 0);
                     }
-                    else if (filterMode == FilterMode.Keybind && item.SingleKeyFilterKeys != null)
+
+                    if (includeKeyEntries)
                     {
-                        hash = hash * 31 + item.SingleKeyFilterKeys.Count;
-                        for (int k = 0; k < item.SingleKeyFilterKeys.Count; k++)
+                        int kc = (item.KeyEntries != null) ? item.KeyEntries.Count : 0;
+                        hash = hash * 31 + kc;
+                        for (int k = 0; k < kc; k++)
                         {
-                            hash = hash * 31 + item.SingleKeyFilterKeys[k].GetHashCode();
+                            hash = hash * 31 + item.KeyEntries[k].FilterKey.GetHashCode();
                         }
                     }
                 }
@@ -2240,7 +2338,7 @@ namespace OutlinerSpace
             {
                 return expanded;
             }
-            return true;
+            return false;
         }
 
         private static void ClearDataLists()
